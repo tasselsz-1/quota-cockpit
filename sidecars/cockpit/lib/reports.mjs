@@ -30,7 +30,8 @@ export function createReportsService({
   let imageQuotaInFlight = null;
   let flowQuotaCache = { key: '', fetchedAt: 0, data: null };
   let flowQuotaInFlight = null;
-  let flowSyncInFlight = null;
+  const flowSyncInFlight = new Map();
+  let flowRevision = 0;
 
   async function getContextReport(conversationId, workspaceUri, force = false) {
     if (!UUID.test(conversationId || '')) {
@@ -113,25 +114,29 @@ export function createReportsService({
       '--ledger', flowLedgerPath,
       '--credits-cache', flowCreditsCachePath,
       '--max-recaptcha-10m', String(s.flowMaxRecaptcha10m ?? 8),
-      '--max-per-hour', String(s.flowMaxPerHour),
-      '--max-per-day', String(s.flowMaxPerDay),
-      '--max-daily-credits', String(s.flowMaxDailyCredits),
-      '--min-remaining-credits', String(s.flowMinCredits),
-      '--min-gap-sec', String(s.flowMinGapSec),
+      '--max-per-hour', String(s.flowMaxPerHour ?? 12),
+      '--max-per-day', String(s.flowMaxPerDay ?? 60),
+      '--image-max-per-hour', String(s.flowImageMaxPerHour ?? 24),
+      '--max-daily-credits', String(s.flowMaxDailyCredits ?? 600),
+      '--min-remaining-credits', String(s.flowMinCredits ?? 100),
+      '--min-gap-sec', String(s.flowMinGapSec ?? 35),
       ...extraArgs,
     ];
+    if (Object.keys(s.flowAccountMeta || {}).length) args.push('--account-meta-json', JSON.stringify(s.flowAccountMeta));
+    if (s.flowTier === 'free') args.push('--apply-peak-slowdown');
     if (workspace) args.push('--workspace', workspace);
     return args;
   }
 
   function flowCacheKey(workspace) {
     const s = getSettings();
-    return `${workspace}|${s.flowMaxRecaptcha10m ?? 8}|${s.flowMaxPerHour}|${s.flowMaxPerDay}|${s.flowMaxDailyCredits}|${s.flowMinCredits}|${s.flowMinGapSec}`;
+    return `${workspace}|${s.flowMaxRecaptcha10m ?? 8}|${s.flowMaxPerHour ?? 12}|${s.flowMaxPerDay ?? 60}|${s.flowImageMaxPerHour ?? 24}|${s.flowMaxDailyCredits ?? 600}|${s.flowMinCredits ?? 100}|${s.flowMinGapSec ?? 35}|${s.flowTier ?? 'paid'}|${JSON.stringify(s.flowAccountMeta || {})}`;
   }
 
   async function getFlowQuotaReport(workspaceUri, force = false) {
     const workspace = workspacePath(workspaceUri);
     const key = flowCacheKey(workspace);
+    const revision = flowRevision;
     const now = Date.now();
 
     if (!force && flowQuotaCache.data && flowQuotaCache.key === key && (now - flowQuotaCache.fetchedAt) < flowTtlMs) {
@@ -147,7 +152,7 @@ export function createReportsService({
       const args = buildFlowScriptArgs(pre, workspace);
       const out = await runCommand(cmd, args, 15000);
       const parsed = JSON.parse(out);
-      flowQuotaCache = { key, fetchedAt: Date.now(), data: parsed };
+      if (revision === flowRevision) flowQuotaCache = { key, fetchedAt: Date.now(), data: parsed };
       return parsed;
     })();
 
@@ -161,30 +166,31 @@ export function createReportsService({
     }
   }
 
-  async function syncFlowCredits(workspaceUri, forceIgnoreBusy = false) {
-    if (flowSyncInFlight) return flowSyncInFlight;
+  async function syncFlowCredits(workspaceUri, options = {}) {
+    const forceIgnoreBusy = typeof options === 'boolean' ? options : options.forceIgnoreBusy === true;
+    const profile = typeof options === 'object' ? String(options.profile || '').trim() : '';
     const workspace = workspacePath(workspaceUri);
-    const key = flowCacheKey(workspace);
+    const key = JSON.stringify([workspace, profile]);
+    if (flowSyncInFlight.has(key)) return flowSyncInFlight.get(key);
 
     const promise = (async () => {
       mkdirSync(flowDataDir, { recursive: true });
       const { cmd, pre } = await findPython();
       const extra = ['--sync-credits'];
+      if (profile) extra.push('--sync-profile', profile);
       if (forceIgnoreBusy) extra.push('--force-sync');
       const args = buildFlowScriptArgs(pre, workspace, extra);
       const out = await runCommand(cmd, args, 60000);
       const parsed = JSON.parse(out);
-      flowQuotaCache = { key, fetchedAt: Date.now(), data: parsed };
+      invalidateFlowCache();
       return parsed;
     })();
 
-    flowSyncInFlight = promise;
+    flowSyncInFlight.set(key, promise);
     try {
       return await promise;
     } finally {
-      if (flowSyncInFlight === promise) {
-        flowSyncInFlight = null;
-      }
+      flowSyncInFlight.delete(key);
     }
   }
 
@@ -193,6 +199,8 @@ export function createReportsService({
   }
 
   function invalidateFlowCache() {
+    flowRevision++;
+    flowQuotaInFlight = null;
     flowQuotaCache = { key: '', fetchedAt: 0, data: null };
   }
 

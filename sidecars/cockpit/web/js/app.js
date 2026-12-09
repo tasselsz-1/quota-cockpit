@@ -14,7 +14,7 @@
     updateHeader(d);
 
     // Avoid overwriting form inputs while the user is editing settings or pinned peak
-    if (!force && (state.tab === 'image' || state.tab === 'flow') && document.activeElement?.closest('#settings-form, #pin-peak-form, #flow-settings-form')) {
+    if (!force && (state.tab === 'image' || state.tab === 'flow') && document.activeElement?.closest('#settings-form, #pin-peak-form, #flow-settings-form, #flow-accounts-form')) {
       return;
     }
 
@@ -31,7 +31,11 @@
       d.settings,
       state.toast?.id || 0,
       state.pinToast?.id || 0,
-      state.flowSyncing,
+      state.flowSyncing, state.flowSelectedAccount, state.flowSyncingProfile,
+      fq.summary, fq.credit_pools, fq.image_pools,
+      (fq.accounts || []).map((a) => [a.profile, a.label, a.tier, a.health, a.status_label,
+        a.breaker, a.upload_breaker, a.chrome_launches, a.locks, a.daemon, a.rolling,
+        a.credits, a.usage, a.recent_events]),
       state.flowToast?.id || 0,
       state.flowSettingsToast?.id || 0,
       po.fetchedAt, po.activePoolKey, po.stale, po.error, po.quotaSummaryAvailable,
@@ -59,14 +63,20 @@
       iq.recent_events?.[0]?.ts,
       fq.error, fq.available, fq.health, fq.status_label,
       fcr.synced, fcr.synced_at, fcr.estimated_total, fcr.spent_since_sync, fcr.spendable, fcr.last_error, fcr.profile_busy,
-      frl.waf_window_tokens, frl.waf_effective_limit, frl.waf_next_recover_ts, frl.is_peak_hours, frl.recent_waf_recovery,
-      frl.hour_enabled, frl.hour_used, frl.hour_limit, frl.day_used, frl.day_limit, frl.day_credits_used, frl.day_credits_limit,
-      frl.hour_next_recover_ts, frl.day_next_recover_ts, frl.min_gap_wait_sec, frl.s2s_wait_sec,
+      frl.waf_window_tokens, frl.waf_effective_limit, frl.waf_next_recover_ts, frl.peak_slowdown_active, frl.recent_waf_recovery,
+      frl.waf_recovery_until_ts, frl.in_waf_probe_phase, frl.post_waf_ok_count,
+      frl.hour_enabled, frl.hour_used, frl.hour_limit, frl.image_hour_enabled, frl.image_hour_used, frl.image_hour_limit,
+      frl.day_used, frl.day_limit, frl.day_credits_used, frl.day_credits_limit, frl.all_modal_day_count,
+      frl.hour_next_recover_ts, frl.image_hour_next_recover_ts, frl.day_next_recover_ts, frl.min_gap_wait_sec, frl.s2s_wait_sec,
+      frl.cross_modal_ready_ts, frl.cross_modal_blocked_target, frl.char_cooldown_ready_ts, frl.upscale_post_video_ready_ts,
       frl.untracked_db_24h, frl.untracked_db_image_24h,
-      fq.image_quota?.total_units_24h, fq.image_quota?.daily_image_submits, fq.image_quota?.heat_rest_due,
+      fq.daemon?.alive, fq.daemon?.active?.pid, fq.daemon?.active?.page_mints,
+      fq.chrome_launches?.used_15m, fq.chrome_launches?.used_day, fq.chrome_launches?.blocked,
+      fq.image_quota?.total_units_24h, fq.image_quota?.daily_image_submits,
       fq.image_quota?.active_model_breaker_count,
       fq.locks?.single_flight?.active,
-      fbr.open, fbr.requires_manual_reset, fbr.until_ts, fbr.reason,
+      fbr.open, fbr.requires_manual_reset, fbr.radio_silence, fbr.until_ts, fbr.reason,
+      fq.upload_breaker?.open, fq.upload_breaker?.until_ts,
       fq.usage?.window_7d?.total, fq.usage?.window_30d?.total, fq.usage?.window_30d?.image_total,
       fq.recent_events?.[0]?.ts, (fq.workspace_runs || []).map((r) => [r.path, r.completed, r.updated_at, r.project_rotation?.used]),
       ctx.updatedAt, ctx.error, ctx.used_tokens,
@@ -107,6 +117,12 @@
   $('btn-refresh').addEventListener('click', () => refresh(true));
 
   $('view').addEventListener('click', (e) => {
+    const accountTab = e.target.closest('[data-flow-account]');
+    if (accountTab) {
+      state.flowSelectedAccount = accountTab.dataset.flowAccount;
+      setTab('flow');
+      return;
+    }
     const jump = e.target.closest('[data-jump]');
     if (jump) {
       setTab(jump.dataset.jump);
@@ -114,18 +130,20 @@
     }
     const flowSyncBtn = e.target.closest('[data-flow-sync]');
     if (flowSyncBtn) {
-      syncFlowCredits();
+      syncFlowCredits(flowSyncBtn.dataset.profile || '');
       return;
     }
     const flowResetBtn = e.target.closest('#btn-flow-reset-default');
     if (flowResetBtn) {
       saveFlowSettings({
         flowMaxRecaptcha10m: 8,
-        flowMaxPerHour: 0,
-        flowMaxPerDay: 36,
+        flowMaxPerHour: 12,
+        flowMaxPerDay: 60,
+        flowImageMaxPerHour: 24,
         flowMaxDailyCredits: 600,
         flowMinCredits: 100,
         flowMinGapSec: 35,
+        flowTier: 'paid',
       });
       return;
     }
@@ -187,6 +205,19 @@
       pinPeak(calls, false);
       return;
     }
+    const accountForm = e.target.closest('#flow-accounts-form');
+    if (accountForm) {
+      e.preventDefault();
+      const entries = Array.from(accountForm.querySelectorAll('[data-profile]'), (row) => {
+        const field = (name) => row.querySelector('[name="' + name + '"]');
+        return [row.dataset.profile, {
+          label: field('label').value, tier: field('tier').value, familyGroup: field('familyGroup').value,
+          shareCredits: field('shareCredits').checked, shareImagePools: field('shareImagePools').checked,
+        }];
+      });
+      saveFlowSettings({ flowAccountMeta: { ...state.dash?.settings?.flowAccountMeta, ...Object.fromEntries(entries) } });
+      return;
+    }
     const flowForm = e.target.closest('#flow-settings-form');
     if (flowForm) {
       e.preventDefault();
@@ -195,18 +226,22 @@
         return Number.isFinite(v) ? Math.round(v) : fallback;
       };
       const flowMaxRecaptcha10m = Math.max(1, Math.min(10, parseNum(flowForm.elements.flowMaxRecaptcha10m, 8)));
-      const flowMaxPerHour = Math.max(0, Math.min(200, parseNum(flowForm.elements.flowMaxPerHour, 0)));
-      const flowMaxPerDay = Math.max(Math.max(1, flowMaxPerHour), parseNum(flowForm.elements.flowMaxPerDay, 36));
+      const flowMaxPerHour = Math.max(0, Math.min(200, parseNum(flowForm.elements.flowMaxPerHour, 12)));
+      const flowMaxPerDay = Math.max(Math.max(1, flowMaxPerHour), parseNum(flowForm.elements.flowMaxPerDay, 60));
+      const flowImageMaxPerHour = Math.max(0, Math.min(200, parseNum(flowForm.elements.flowImageMaxPerHour, 24)));
       const flowMaxDailyCredits = Math.max(10, parseNum(flowForm.elements.flowMaxDailyCredits, 600));
       const flowMinCredits = Math.max(0, parseNum(flowForm.elements.flowMinCredits, 100));
       const flowMinGapSec = Math.max(0, parseNum(flowForm.elements.flowMinGapSec, 35));
+      const flowTier = flowForm.elements.flowTier?.value === 'free' ? 'free' : 'paid';
       saveFlowSettings({
         flowMaxRecaptcha10m,
         flowMaxPerHour,
         flowMaxPerDay,
+        flowImageMaxPerHour,
         flowMaxDailyCredits,
         flowMinCredits,
         flowMinGapSec,
+        flowTier,
       });
       return;
     }

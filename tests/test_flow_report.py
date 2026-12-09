@@ -9,6 +9,13 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
+from io import StringIO
+from threading import Barrier
+from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,6 +65,197 @@ def _create_mock_gflow_db(gflow_dir: Path, operations: list[tuple], profiles: li
 
 
 class TestFlowReport(unittest.TestCase):
+    def test_family_accounting_and_independent_guards(self) -> None:
+        now = 1_800_000_000
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "accounts.json"
+            cache = root / "cache.json"
+            declared = {}
+            for name, role, tier in [("b", "alt", "ultra"), ("a", "main", "ultra"), ("c", "third", "pro")]:
+                filename = f"gflow_traffic_ledger_{name}.json"
+                declared[name] = {"role": role, "plan": tier, "billing_group": "home" if name != "c" else "",
+                                  "ledger_path": "~\\.gemini\\" + filename, "notes": name + "（fixture）"}
+                ledger = {
+                    "events": [
+                        {"ts": now - 60, "action": "image_t2i", "model": "BELUGA_THINKING_MED" if name == "c" else "nano3", "quota_units": 4,
+                         "submit_tokens": 1, "upload_tokens": 2 if name == "a" else 0, "outcome": "OK"},
+                        {"ts": now - 800, "action": "i2v", "credits": 30, "outcome": "OK"},
+                        {"ts": now - 1800, "action": "i2v", "credits": 50, "outcome": "OK"},
+                    ],
+                }
+                if name == "b":
+                    ledger.update(breaker={"silence_until_ts": now + 9000},
+                                  model_breakers={"nano3_1k": {"until_ts": now + 600}})
+                (root / filename).write_text(json.dumps(ledger), encoding="utf-8")
+            config.write_text(json.dumps({"enabled": True, "accounts": declared}), encoding="utf-8")
+            cache.write_text(json.dumps({"profiles": [
+                {"profile": "a", "credits": 500, "synced_at": now - 1000},
+                {"profile": "b", "credits": 900, "synced_at": now - 2000},
+            ]}), encoding="utf-8")
+            rep = fr.build_report(root / "ledger.json", root, cache, accounts_config=config, now=now)
+            accounts = {a["profile"]: a for a in rep["accounts"]}
+            self.assertEqual(list(accounts), ["a", "b", "c"])
+            self.assertEqual(rep["default_profile"], "a")
+            self.assertEqual(rep["rolling"], accounts["a"]["rolling"])
+            self.assertEqual([a["rolling"]["waf_window_tokens"] for a in accounts.values()], [3, 1, 1])
+            self.assertEqual([a["rolling"]["image_hour_used"] for a in accounts.values()], [1, 1, 1])
+            self.assertEqual([a["health"] for a in accounts.values()], ["ok", "locked", "ok"])
+            self.assertEqual(accounts["a"]["credits"]["estimated_total"], 440)
+            self.assertEqual(accounts["b"]["credits"]["spent_since_sync"], 60)
+            self.assertIsNone(accounts["c"]["credits"]["estimated_total"])
+            family, pro = rep["image_pools"]
+            self.assertEqual(family["pools"][0]["id"], "nano3_1k")
+            self.assertEqual(family["pools"][0]["used"], 8)
+            self.assertEqual(family["pools"][0]["member_usage"], {"a": 4, "b": 4})
+            self.assertEqual(family["pools"][0]["breaker"]["profile"], "b")
+            self.assertEqual(pro["pools"][0]["id"], "nano3_1k")
+            self.assertEqual(pro["pools"][0]["used"], 4)
+            self.assertIsNone(pro["pools"][0]["breaker"])
+            self.assertEqual(
+                [(p["cap"], p["official_cap"]) for p in pro["pools"]],
+                [(140, 150), (960, 1000), (0, 0), (460, 500), (0, 0)],
+            )
+            self.assertFalse(pro["pools"][2]["supported"])
+            self.assertFalse(pro["pools"][-1]["supported"])
+            override = {"b": {"tier": "free", "shareCredits": False}, "a": {"tier": "pro"}}
+            rep = fr.build_report(root / "ledger.json", root, cache, accounts_config=config, now=now, account_meta=override)
+            self.assertEqual(rep["image_pools"][0]["tier"], "pro")
+            self.assertEqual(len(rep["credit_pools"]), 3)
+            self.assertEqual(rep["accounts"][1]["image_quota"]["pools"][0]["cap"], 18)
+            self.assertEqual(rep["accounts"][1]["image_quota"]["pools"][1]["cap"], 380)
+            self.assertEqual(rep["accounts"][1]["image_quota"]["pools"][3]["cap"], 180)
+
+    def test_recovery_chrome_window_and_token_exclusions(self) -> None:
+        now = 1_800_000_000
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ledger = root / "ledger.json"
+            events = [{"ts": now - age, "action": "chrome_launch", "upload_tokens": 20} for age in (5000, 2400, 1200)]
+            events += [dict(ts=now-100, action="character", submit_tokens=3, upload_tokens=9),
+                       dict(ts=now-100, action="image_t2i", request_sent=False, submit_tokens=8, upload_tokens=8),
+                       dict(ts=now-70, action="i2i", request_sent=True, submit_tokens=0, upload_tokens=2, outcome="UPLOAD_429"),
+                       dict(ts=now-50, action="i2v", recaptcha_tokens=1, outcome="OK")]
+            ledger.write_text(json.dumps({"last_waf_cooldown_until_ts": now - 2700, "events": events}), encoding="utf-8")
+            rep = fr.build_report(ledger, root, root/"cache.json", now=now, max_chrome_launches_day=9)
+            r, cl = rep["rolling"], rep["chrome_launches"]
+            self.assertEqual([r[k] for k in ("waf_submit_tokens", "waf_upload_tokens", "waf_video_tokens", "waf_image_tokens")], [1, 2, 1, 2])
+            self.assertEqual(sum(b["count"] for b in r["waf_schedule"]), 3)
+            self.assertEqual([cl[k] for k in ("used_15m", "used_recovery_window", "limit_recovery_window", "limit_day")], [0, 2, 2, 9])
+            self.assertTrue(cl["blocked"])
+            self.assertEqual(rep["daemon"]["effective_page_max_mints"], 12)
+            self.assertEqual(rep["daemon"]["effective_page_max_age_sec"], 2700)
+
+    def test_discovery_and_daemon_ownership(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ["gflow_traffic_ledger_disk.json", "gflow_traffic_ledger_disk_daemon_other.json",
+                         "gflow_video_daemon_disk.json"]:
+                (root / name).write_text("{}", encoding="utf-8")
+            (root/"gflow_video_daemon_wrong.json").write_text('{"profile":"disk"}', encoding="utf-8")
+            rows = fr.discover_flow_accounts(root/"ledger.json", {}, {"profiles": [{"profile": "main"}],
+                                            "operations": [{"profile": "ops"}]}, {"profiles": [{"profile": "cache"}]}, "main")
+            self.assertEqual([a["profile"] for a in rows], ["main", "ops", "cache", "disk"])
+            daemons = fr.inspect_shared_daemons(root/"ledger.json", 100, target_profile="disk")
+            self.assertEqual(len(daemons["daemons"]), 2)
+            self.assertTrue(all(d["page_idle_recycle_sec"] == 600 for d in daemons["daemons"]))
+            other = fr.inspect_shared_daemons(root/"ledger.json", 100, target_profile="other")
+            self.assertEqual(len(other["daemons"]), 1)
+            with patch.dict(os.environ, {"GFLOW_ACCOUNTS_CONFIG": str(root/"env.json")}):
+                self.assertEqual(fr.find_accounts_config_path("", tmp), root/"env.json")
+                self.assertEqual(fr.find_accounts_config_path(root/"explicit.json", tmp), root/"explicit.json")
+
+    def test_profile_proxy_and_concurrent_cache_updates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root/"cache.json"
+            cache.write_text(json.dumps({"version": 1, "synced_at": 10, "default_profile": "legacy",
+                                         "profiles": [{"profile": "legacy", "credits": 100}]}), encoding="utf-8")
+            barrier = Barrier(2)
+            def fake_run(command, **kwargs):
+                name = command[4]
+                self.assertEqual(command, ["gflow", "credits", "user", "--profile", name, "--json"])
+                env = kwargs["env"]
+                for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "GFLOW_CLI_BROWSER_PROXY"):
+                    self.assertEqual(env[key], f"http://{name}.invalid")
+                self.assertFalse(any(k.upper() == "NO_PROXY" for k in env))
+                barrier.wait(timeout=5)
+                return SimpleNamespace(stdout='{"credits": 200}', returncode=0)
+            with patch.dict(os.environ, {"https_proxy": "http://inherited.invalid", "NO_PROXY": "*"}), \
+                 patch("flow_quota.sync.subprocess.run", side_effect=fake_run), ThreadPoolExecutor(2) as worker:
+                futures = [worker.submit(fr.sync_live_credits, "gflow", root, cache, ts,
+                                         target_profile=n, proxy_url=f"http://{n}.invalid", strict_proxy_required=True)
+                           for n, ts in [("first", 20), ("second", 30)]]
+                self.assertTrue(all(f.result()["ok"] for f in futures))
+                self.assertEqual(os.environ["NO_PROXY"], "*")
+            data = json.loads(cache.read_text(encoding="utf-8"))
+            self.assertEqual(data["version"], 2)
+            self.assertEqual({p["profile"]: p["synced_at"] for p in data["profiles"]},
+                             {"legacy": 10, "first": 20, "second": 30})
+            self.assertEqual(data["total_credits"], 500)
+
+    def test_cli_uses_selected_account_for_sync_and_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch("flow_report.find_gflow_bin", return_value="gflow"):
+            root = Path(tmp)
+            config = root/"accounts.json"
+            base = root/"ledger.json"
+            peer = root/"gflow_traffic_ledger_peer.json"
+            base.write_text('{"breaker":{"silence_until_ts":9000}}', encoding="utf-8")
+            peer.write_text('{"events":[]}', encoding="utf-8")
+            declared = {"main": {"role": "main", "ledger_path": str(base), "proxy": "http://main.invalid"},
+                        "peer": {"role": "alt", "proxy": "http://peer.invalid"}, "offline": {}}
+            config.write_text(json.dumps({"enabled": True, "strict_unknown_profile": True, "accounts": declared}), encoding="utf-8")
+            args = ["--ledger", str(base), "--gflow-dir", str(root), "--credits-cache", str(root/"cache.json"),
+                    "--accounts-config", str(config), "--account-meta-json", '{"peer":{"tier":"pro"}}',
+                    "--now", "1000", "--sync-credits", "--force-sync", "--sync-profile"]
+            with patch("flow_quota.report.default_gflow_data_dir", return_value=root), \
+                 patch("flow_quota.sync.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout='{"credits":321}')) as cmd:
+                for name in ("main", "offline", "missing", "peer"):
+                    out = StringIO()
+                    with redirect_stdout(out):
+                        self.assertEqual(fr.main([*args, name]), 0)
+                    report = json.loads(out.getvalue())
+                    self.assertNotIn(".invalid", out.getvalue())
+                    self.assertEqual(report["sync_result"]["ok"], name == "peer")
+                self.assertEqual(cmd.call_count, 1)
+                self.assertEqual(cmd.call_args.args[0], ["gflow", "credits", "user", "--profile", "peer", "--json"])
+                self.assertEqual(cmd.call_args.kwargs["env"]["HTTPS_PROXY"], declared["peer"]["proxy"])
+                self.assertEqual(report["default_profile"], "main")
+                self.assertEqual(report["accounts"][1]["credits"]["estimated_total"], 321)
+                self.assertEqual(report["accounts"][1]["tier"], "pro")
+                self.assertFalse(report["credits"]["synced"])
+
+    def test_failed_sync_retains_last_good_cache_and_rejects_wrong_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root/"cache.json"
+            cache.write_text(json.dumps({"version": 1, "synced_at": 45, "total_credits": 300, "profiles": [
+                {"profile": "old", "credits": 300}]}), encoding="utf-8")
+            with patch("flow_quota.sync.subprocess.run", return_value=SimpleNamespace(returncode=1, stdout="")):
+                self.assertFalse(fr.sync_live_credits("gflow", root, cache, 70, target_profile="old")["ok"])
+            before = fr.read_credits_cache(cache)
+            self.assertEqual(before["profiles"][0]["synced_at"], 45)
+            self.assertTrue(before["last_error"])
+            with patch("flow_quota.sync.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout='{"profile":"wrong","credits":999}')):
+                self.assertFalse(fr.sync_live_credits("gflow", root, cache, 75, target_profile="old")["ok"])
+            self.assertEqual(fr.read_credits_cache(cache)["profiles"], before["profiles"])
+
+    def test_sync_hard_stops_and_target_locks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = time.time()
+            (root/"locks").mkdir()
+            (root/"locks"/"other.lock").write_text('{"profile":"other"}', encoding="utf-8")
+            self.assertFalse(fr.inspect_profile_locks(root, now, "selected")[0])
+            self.assertTrue(fr.inspect_profile_locks(root, now, "other")[0])
+            lock = root/"selected.lock"
+            lock.write_text("{}", encoding="utf-8")
+            with patch("flow_quota.sync.subprocess.run") as command:
+                for opts in [{"account_radio_silence": True, "force_ignore_busy": True},
+                             {"strict_proxy_required": True}, {"account_lock_path": lock}]:
+                    self.assertFalse(fr.sync_live_credits("gflow", root, root/"cache", now, target_profile="selected", **opts)["ok"])
+                command.assert_not_called()
+
     def test_ledger_db_credits_post_sync_deduction_and_models(self) -> None:
         now = 1_800_000_000.0
         with tempfile.TemporaryDirectory() as tmp:
@@ -79,8 +277,8 @@ class TestFlowReport(unittest.TestCase):
                     ("op2", "demo", "video i2v", "i2v", "omni_1_2_flash", "16:9", "succeeded", iso(-600), iso(-540), "", "", None),
                     # Extra direct/MCP video op not in ledger -> untracked_db_24h == 1
                     ("op3", "demo", "video i2v", "i2v", "veo_3_1_lite", "16:9", "succeeded", iso(-300), iso(-250), "", "", None),
-                    ("op4", "demo", "video i2v", "i2v", "veo_3_1_lite", "16:9", "failed", iso(-120), iso(-110), "waf-rejection", "PUBLIC_ERROR_UNUSUAL_ACTIVITY", None),
-                    ("op5", "demo", "character create", "character", "", "", "succeeded", iso(-7200), iso(-7180), "", "", None),
+                    ("op4", "demo", "video i2v", "i2v", "veo_3_1_lite", "16:9", "failed", iso(-7200), iso(-7190), "waf-rejection", "PUBLIC_ERROR_UNUSUAL_ACTIVITY", None),
+                    ("op5", "demo", "character create", "character", "", "", "succeeded", iso(-7500), iso(-7480), "", "", None),
                 ],
             )
 
@@ -89,11 +287,11 @@ class TestFlowReport(unittest.TestCase):
                 "version": 1,
                 "breaker": {"active": False, "requires_manual_reset": False, "until_ts": 0.0, "reason": ""},
                 "events": [
+                    {"ts": now - 7200, "action": "i2v", "episode": "ep01", "segment": "seg_00", "credits": 0.0, "outcome": "AUTH_OR_CAPTCHA", "exit_code": 10},
                     {"ts": now - 1800, "action": "i2v", "episode": "ep01", "segment": "seg_01", "credits": 10.0, "outcome": "OK", "exit_code": 0},
                     {"ts": now - 600, "action": "i2v", "episode": "ep01", "segment": "seg_02", "credits": 20.0, "outcome": "OK", "exit_code": 0},
-                    {"ts": now - 120, "action": "i2v", "episode": "ep01", "segment": "seg_03", "credits": 0.0, "outcome": "AUTH_OR_CAPTCHA", "exit_code": 10},
                 ],
-                "updated_at": iso(-120),
+                "updated_at": iso(-600),
             }
             ledger_path.write_text(json.dumps(ledger_data), encoding="utf-8")
 
@@ -118,14 +316,17 @@ class TestFlowReport(unittest.TestCase):
             self.assertTrue(rep["available"])
             self.assertEqual(rep["data_sources"]["rate_limit_source"], "ledger")
             self.assertEqual(rep["health"], "ok")
+            self.assertFalse(rep["rolling"]["recent_waf_recovery"])  # 2h ago > 60m recovery window
             # Post-sync spend = 20 -> estimated = 980, spendable = 980 - 100 = 880
             self.assertEqual(rep["credits"]["synced_total"], 1000.0)
             self.assertEqual(rep["credits"]["spent_since_sync"], 20.0)
             self.assertEqual(rep["credits"]["estimated_total"], 980.0)
             self.assertEqual(rep["credits"]["spendable"], 880.0)
-            # Rolling stats
-            self.assertEqual(rep["rolling"]["hour_used"], 3)
+            # Rolling stats (2 within 1h, 3 within 24h)
+            self.assertEqual(rep["rolling"]["hour_used"], 2)
+            self.assertEqual(rep["rolling"]["hour_limit"], 12)
             self.assertEqual(rep["rolling"]["day_used"], 3)
+            self.assertEqual(rep["rolling"]["day_limit"], 60)
             self.assertEqual(rep["rolling"]["day_credits_used"], 30.0)
             self.assertEqual(rep["rolling"]["db_video_24h"], 4)
             self.assertEqual(rep["rolling"]["untracked_db_24h"], 1)
@@ -298,25 +499,27 @@ class TestFlowReport(unittest.TestCase):
             )
             ledger_path = tdir / "gflow_traffic_ledger.json"
             events = [
-                # 5 older video events in 1h (>10m ago) to prove hour cap disabled (max_per_hour=0)
-                {"ts": now - 2400, "action": "i2v", "episode": "ep01", "segment": "seg_01", "credits": 10.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1},
-                {"ts": now - 2100, "action": "i2v", "episode": "ep01", "segment": "seg_02", "credits": 10.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1},
-                {"ts": now - 1800, "action": "i2v", "episode": "ep01", "segment": "seg_03", "credits": 10.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1},
-                {"ts": now - 1500, "action": "i2v", "episode": "ep01", "segment": "seg_04", "credits": 10.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1},
-                {"ts": now - 1200, "action": "i2v", "episode": "ep01", "segment": "seg_05", "credits": 10.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1},
+                # 5 older video events in 1h (>10m ago)
+                {"ts": now - 2400, "action": "i2v", "episode": "ep01", "segment": "seg_01", "credits": 10.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1, "submit_tokens": 1, "session_mode": "daemon_reused"},
+                {"ts": now - 2100, "action": "i2v", "episode": "ep01", "segment": "seg_02", "credits": 10.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1, "submit_tokens": 1, "session_mode": "daemon_reused"},
+                {"ts": now - 1800, "action": "i2v", "episode": "ep01", "segment": "seg_03", "credits": 10.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1, "submit_tokens": 1, "session_mode": "daemon_reused"},
+                {"ts": now - 1500, "action": "i2v", "episode": "ep01", "segment": "seg_04", "credits": 10.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1, "submit_tokens": 1, "session_mode": "daemon_reused"},
+                {"ts": now - 1200, "action": "i2v", "episode": "ep01", "segment": "seg_05", "credits": 10.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1, "submit_tokens": 1, "session_mode": "daemon_reused"},
                 # Within 10m: i2v (1 tok) + image_t2i 4x (1 tok, 4 quota_units) + image_upscale 4k (1 tok, 1 quota_unit)
-                {"ts": now - 300, "submit_start_ts": now - 310, "action": "i2v", "episode": "ep01", "segment": "seg_06", "credits": 10.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1},
-                {"ts": now - 200, "submit_start_ts": now - 215, "action": "image_t2i", "episode": "ep01", "segment": "img_01", "model": "nano2", "quota_pool": "nano2_shared", "quota_units": 4, "credits": 0.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1},
-                {"ts": now - 100, "submit_start_ts": now - 105, "action": "image_upscale", "episode": "ep01", "segment": "img_01", "model": "4k", "quota_pool": "image_upscale_4k", "quota_units": 1, "credits": 0.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1},
-                # Character action (0 WAF tokens) + pre-submit local failure (0 WAF tokens, excluded)
-                {"ts": now - 90, "action": "character", "episode": "ep01", "segment": "hero", "credits": 0.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 0},
-                {"ts": now - 10, "action": "image_t2i", "episode": "ep01", "segment": "img_02", "model": "nano-pro", "quota_pool": "nano_pro", "quota_units": 4, "credits": 0.0, "outcome": "LOCAL_PRECHECK_FAIL", "exit_code": 2, "recaptcha_tokens": 0},
+                {"ts": now - 300, "submit_start_ts": now - 310, "action": "i2v", "episode": "ep01", "segment": "seg_06", "credits": 10.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1, "submit_tokens": 1, "session_mode": "daemon_reused"},
+                {"ts": now - 200, "submit_start_ts": now - 215, "action": "image_t2i", "episode": "ep01", "segment": "img_01", "model": "nano2", "quota_pool": "nano2_shared", "quota_units": 4, "credits": 0.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1, "submit_tokens": 1, "upload_tokens": 2, "session_mode": "daemon_reused"},
+                {"ts": now - 100, "submit_start_ts": now - 105, "action": "image_upscale", "episode": "ep01", "segment": "img_01", "model": "4k", "quota_pool": "image_upscale_4k", "quota_units": 1, "credits": 0.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1, "submit_tokens": 1, "session_mode": "daemon_reused"},
+                # Character action (0 WAF tokens, separate from video day_used) + pre-submit local failure (0 WAF tokens, excluded)
+                {"ts": now - 90, "action": "character", "episode": "ep01", "segment": "hero", "credits": 0.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 0, "submit_tokens": 0},
+                {"ts": now - 10, "action": "image_t2i", "episode": "ep01", "segment": "img_02", "model": "nano-pro", "quota_pool": "nano_pro", "quota_units": 4, "credits": 0.0, "outcome": "LOCAL_PRECHECK_FAIL", "exit_code": 23, "recaptcha_tokens": 0, "submit_tokens": 0},
             ]
             ledger_path.write_text(json.dumps({
                 "version": 2,
                 "breaker": {"active": False, "requires_manual_reset": False, "until_ts": 0.0, "reason": ""},
+                "upload_breaker": {"active": False, "until_ts": 0.0, "reason": ""},
                 "model_breakers": {},
                 "last_waf_ts": 0.0,
+                "last_waf_cooldown_until_ts": 0.0,
                 "last_heat_rest_ts": 0.0,
                 "events": events,
             }), encoding="utf-8")
@@ -328,27 +531,54 @@ class TestFlowReport(unittest.TestCase):
                 now=now,
                 gflow_bin_override="",
             )
-            self.assertEqual(rep["version"], 2)
+            self.assertEqual(rep["version"], 4)
             self.assertEqual(rep["health"], "ok")
-            self.assertFalse(rep["rolling"]["hour_enabled"])
-            self.assertEqual(rep["rolling"]["hour_limit"], 0)
-            self.assertEqual(rep["rolling"]["waf_window_tokens"], 3)
-            self.assertEqual(rep["rolling"]["waf_effective_limit"], 8)
-            self.assertEqual(rep["rolling"]["day_used"], 7)
+            # V2 evidence-based defaults: video 12/h & 60/day, image 24/h, 10m WAF 8
+            self.assertTrue(rep["rolling"]["hour_enabled"])
+            self.assertEqual(rep["rolling"]["hour_limit"], 12)
+            self.assertEqual(rep["rolling"]["hour_used"], 6)
+            self.assertEqual(rep["rolling"]["day_limit"], 60)
+            self.assertEqual(rep["rolling"]["day_used"], 6)  # character excluded from video count
             self.assertEqual(rep["rolling"]["day_character_used"], 1)
-            self.assertEqual(rep["rolling"]["min_gap_wait_sec"], 0)
+            self.assertTrue(rep["rolling"]["image_hour_enabled"])
+            self.assertEqual(rep["rolling"]["image_hour_limit"], 24)
+            self.assertEqual(rep["rolling"]["image_hour_used"], 2)
+            self.assertEqual(rep["rolling"]["all_modal_day_count"], 8)
+            self.assertEqual(rep["rolling"]["all_modal_hour_count"], 8)
+            self.assertEqual(rep["rolling"]["waf_window_tokens"], 5)
+            self.assertEqual(rep["rolling"]["waf_window_upload_tokens"], 2)
+            self.assertEqual(rep["rolling"]["waf_effective_limit"], 8)
+            # Bidirectional cross-modal cooldown: last modality is image at now-100 -> switching to video blocked ~800s
+            self.assertEqual(rep["rolling"]["last_modality"], "image")
+            self.assertEqual(rep["rolling"]["cross_modal_blocked_target"], "video")
+            self.assertEqual(rep["rolling"]["cross_modal_cooldown_remaining_sec"], 800)
+            # Character cooldown (15m from now-90 -> 810s) & post-video upscale settle (10m from now-300 -> 300s)
+            self.assertEqual(rep["rolling"]["char_cooldown_remaining_sec"], 810)
+            self.assertEqual(rep["rolling"]["upscale_post_video_cooldown_remaining_sec"], 300)
+            # Dual-line 0-credit daily image pools (local safe buffer vs official Ultra cap)
             pools = {p["id"]: p for p in rep["image_quota"]["pools"]}
+            self.assertEqual(pools["nano3_1k"]["safe_cap"], 560)
+            self.assertEqual(pools["nano3_1k"]["official_cap"], 600)
             self.assertEqual(pools["nano2_shared"]["used"], 4)
+            self.assertEqual(pools["nano2_shared"]["safe_cap"], 960)
+            self.assertEqual(pools["nano2_shared"]["official_cap"], 1000)
+            self.assertEqual(pools["image_upscale_2k"]["safe_cap"], 460)
+            self.assertEqual(pools["image_upscale_2k"]["official_cap"], 500)
             self.assertEqual(pools["image_upscale_4k"]["used"], 1)
-            self.assertEqual(pools["nano_pro"]["used"], 0)
+            self.assertEqual(pools["image_upscale_4k"]["safe_cap"], 100)
+            self.assertEqual(pools["image_upscale_4k"]["official_cap"], 200)
+            self.assertEqual(pools["nano_pro"]["safe_cap"], 480)
+            self.assertEqual(pools["nano_pro"]["official_cap"], 500)
             self.assertEqual(rep["image_quota"]["daily_image_submits"], 1)
+            self.assertEqual(rep["image_quota"]["heat_rest_every"], 0)
             self.assertFalse(rep["image_quota"]["heat_rest_due"])
+            self.assertEqual(rep["chrome_launches"]["daemon_reused_24h"], 8)
             img_models = {m["model"]: m for m in rep["usage"]["by_image_model_30d"]}
             self.assertEqual(img_models["nano2"]["ok"], 1)
             self.assertEqual(img_models["nano2"]["label"], "Nano Banana 2.1")
 
-    def test_peak_hours_waf_recovery_clamp_and_explicit_hour_cap(self) -> None:
-        # 2027-01-15T15:00:00Z -> UTC 15:00 (peak window UTC 14:00-17:00)
+    def test_v2_paid_vs_free_peak_60m_recovery_probe_and_explicit_caps(self) -> None:
+        # 2027-01-15T15:00:00Z -> UTC 15:00 (free-tier peak window UTC 14:00-17:00)
         peak_now = 1_800_025_200.0
         non_peak_now = 1_800_000_000.0
         with tempfile.TemporaryDirectory() as tmp:
@@ -356,33 +586,72 @@ class TestFlowReport(unittest.TestCase):
             ledger_path = tdir / "ledger.json"
             cache_path = tdir / "cache.json"
 
-            # 1. Peak hours clamps 8 -> 6 and 6 tokens triggers critical (10m 满窗)
             six_events = [
                 {"ts": peak_now - 60 * (i + 1), "action": "image_t2i", "model": "nano2", "quota_units": 4, "credits": 0.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1}
                 for i in range(6)
             ]
             ledger_path.write_text(json.dumps({"version": 2, "breaker": {}, "events": six_events}), encoding="utf-8")
-            rep_peak = fr.build_report(ledger_path, tdir / "nogflow", cache_path, now=peak_now, max_recaptcha_10m=8)
-            self.assertTrue(rep_peak["rolling"]["is_peak_hours"])
-            self.assertEqual(rep_peak["rolling"]["waf_effective_limit"], 6)
-            self.assertEqual(rep_peak["health"], "critical")
-            self.assertEqual(rep_peak["status_label"], "10m 满窗")
 
-            # 2. Non-peak + recent WAF via last_waf_ts=0 fallback (exit_code==10 within 24h) clamps 8 -> 6
+            # 1a. Paid Ultra default (apply_peak_slowdown=False): peak hours does NOT clamp 8 -> 6!
+            rep_paid = fr.build_report(ledger_path, tdir / "nogflow", cache_path, now=peak_now, max_recaptcha_10m=8)
+            self.assertTrue(rep_paid["rolling"]["is_peak_hours"])
+            self.assertFalse(rep_paid["rolling"]["peak_slowdown_active"])
+            self.assertEqual(rep_paid["rolling"]["waf_effective_limit"], 8)
+            self.assertEqual(rep_paid["health"], "ok")
+
+            # 1b. Free tier (apply_peak_slowdown=True): peak hours clamps 8 -> 6 and triggers 10m 满窗
+            rep_free = fr.build_report(
+                ledger_path, tdir / "nogflow", cache_path,
+                now=peak_now, max_recaptcha_10m=8, apply_peak_slowdown=True,
+            )
+            self.assertTrue(rep_free["rolling"]["peak_slowdown_active"])
+            self.assertEqual(rep_free["rolling"]["waf_effective_limit"], 6)
+            self.assertEqual(rep_free["health"], "critical")
+            self.assertEqual(rep_free["status_label"], "10m 满窗")
+
+            # 2. 60-minute post-cooldown WAF recovery downgrades ALL caps + activates 2-stage probe
+            cooldown_end = non_peak_now - 900  # ended 15m ago -> 45m left in 60m recovery window
             ledger_path.write_text(json.dumps({
                 "version": 2,
-                "breaker": {},
-                "last_waf_ts": 0.0,
+                "breaker": {"active": False},
+                "last_waf_ts": non_peak_now - 4200,
+                "last_waf_cooldown_until_ts": cooldown_end,
                 "events": [
-                    {"ts": non_peak_now - 3600, "action": "i2v", "credits": 0.0, "outcome": "WAF_403", "exit_code": 10, "recaptcha_tokens": 1},
+                    {"ts": non_peak_now - 4200, "action": "i2v", "credits": 0.0, "outcome": "WAF_403", "exit_code": 10, "is_waf": True, "recaptcha_tokens": 1},
+                    {"ts": non_peak_now - 300, "action": "image_t2i", "model": "nano2", "credits": 0.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1},
                 ],
             }), encoding="utf-8")
-            rep_rec = fr.build_report(ledger_path, tdir / "nogflow", cache_path, now=non_peak_now, max_recaptcha_10m=8)
-            self.assertFalse(rep_rec["rolling"]["is_peak_hours"])
+            rep_rec = fr.build_report(ledger_path, tdir / "nogflow", cache_path, now=non_peak_now)
             self.assertTrue(rep_rec["rolling"]["recent_waf_recovery"])
+            self.assertEqual(rep_rec["rolling"]["waf_recovery_remaining_sec"], 2700)
             self.assertEqual(rep_rec["rolling"]["waf_effective_limit"], 6)
+            self.assertEqual(rep_rec["rolling"]["hour_limit"], 6)
+            self.assertEqual(rep_rec["rolling"]["day_limit"], 24)
+            self.assertEqual(rep_rec["rolling"]["image_hour_limit"], 15)
+            self.assertEqual(rep_rec["rolling"]["cross_modal_cooldown_sec"], 1800)
+            self.assertEqual(rep_rec["chrome_launches"]["limit_15m"], 1)
+            self.assertEqual(rep_rec["chrome_launches"]["limit_day"], 8)
+            self.assertEqual(rep_rec["rolling"]["post_waf_ok_count"], 1)
+            self.assertTrue(rep_rec["rolling"]["in_waf_probe_phase"])
+            self.assertEqual(rep_rec["health"], "warning")
+            self.assertEqual(rep_rec["status_label"], "探针恢复")
 
-            # 3. Explicit max_per_hour=5 enforces hourly critical
+            # 3. After 60m recovery expires (cooldown ended 65m ago) -> returns to normal V2 caps
+            ledger_path.write_text(json.dumps({
+                "version": 2,
+                "breaker": {"active": False},
+                "last_waf_ts": non_peak_now - 7200,
+                "last_waf_cooldown_until_ts": non_peak_now - 3900,
+                "events": [],
+            }), encoding="utf-8")
+            rep_after = fr.build_report(ledger_path, tdir / "nogflow", cache_path, now=non_peak_now)
+            self.assertFalse(rep_after["rolling"]["recent_waf_recovery"])
+            self.assertEqual(rep_after["rolling"]["waf_effective_limit"], 8)
+            self.assertEqual(rep_after["rolling"]["hour_limit"], 12)
+            self.assertEqual(rep_after["rolling"]["day_limit"], 60)
+            self.assertEqual(rep_after["rolling"]["image_hour_limit"], 24)
+
+            # 4. Explicit max_per_hour=5 enforces hourly critical
             five_video = [
                 {"ts": non_peak_now - 1000 - i * 100, "action": "i2v", "credits": 10.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1}
                 for i in range(5)
@@ -393,18 +662,84 @@ class TestFlowReport(unittest.TestCase):
             self.assertEqual(rep_hr["health"], "critical")
             self.assertEqual(rep_hr["status_label"], "已达限流")
 
-    def test_model_breakers_heat_rest_and_extended_event_tags(self) -> None:
+    def test_v2_chrome_launches_upload_breaker_radio_silence_and_shared_daemon(self) -> None:
+        now = 1_800_000_000.0
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            ledger_path = tdir / "gflow_traffic_ledger.json"
+            cache_path = tdir / "cache.json"
+
+            # 1. Chrome cold-launch hard gate (2/15m) + dedup by chrome_launch_id + upload_breaker
+            ledger_path.write_text(json.dumps({
+                "version": 2,
+                "breaker": {"active": False},
+                "upload_breaker": {"active": True, "until_ts": now + 3000, "reason": "POST /assets 429"},
+                "upload_rate_limit_timestamps": [now - 600],
+                "events": [
+                    {"ts": now - 600, "action": "chrome_launch", "chrome_launch": True, "chrome_launch_id": "launch-1", "session_mode": "daemon_init", "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 0, "submit_tokens": 0},
+                    # Duplicate chrome_launch_id on follow-up event must NOT double count
+                    {"ts": now - 590, "action": "image_t2i", "chrome_launch": True, "chrome_launch_id": "launch-1", "session_mode": "daemon_init", "model": "nano2", "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1, "submit_tokens": 1},
+                    {"ts": now - 200, "action": "chrome_launch", "chrome_launch": True, "chrome_launch_id": "launch-2", "session_mode": "daemon_init", "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 0, "submit_tokens": 0},
+                ],
+            }), encoding="utf-8")
+
+            # Write shared daemon state file with live parent PID
+            ppid = os.getppid()
+            if ppid > 0 and ppid != os.getpid() and fr.is_pid_alive(ppid):
+                (tdir / "gflow_video_daemon_default.json").write_text(json.dumps({
+                    "pid": ppid,
+                    "profile": "default",
+                    "host": "127.0.0.1",
+                    "port": 49123,
+                    "browser_engine": "patchright",
+                    "page_mints": 4,
+                    "page_max_mints": 10,
+                    "page_started_ts": now - 1200,
+                    "page_max_age_sec": 3600,
+                    "capabilities": ["generate_video", "generate_image"],
+                }), encoding="utf-8")
+
+            rep = fr.build_report(ledger_path, tdir / "nogflow", cache_path, now=now)
+            self.assertEqual(rep["chrome_launches"]["used_15m"], 2)
+            self.assertEqual(rep["chrome_launches"]["used_day"], 2)
+            self.assertTrue(rep["chrome_launches"]["blocked"])
+            self.assertEqual(rep["rolling"]["waf_window_tokens"], 1)  # chrome_launch = 0 token
+            self.assertTrue(rep["upload_breaker"]["open"])
+            self.assertEqual(rep["upload_breaker"]["hits_24h"], 1)
+            self.assertEqual(rep["health"], "warning")
+            self.assertEqual(rep["status_label"], "冷启受限")
+            chr_events = [e for e in rep["recent_events"] if e["action"] == "chrome_launch"]
+            self.assertEqual(len(chr_events), 2)
+            self.assertEqual(chr_events[0]["tag"], "CHR")
+            if ppid > 0 and ppid != os.getpid() and fr.is_pid_alive(ppid):
+                self.assertTrue(rep["daemon"]["alive"])
+                self.assertEqual(rep["daemon"]["active"]["page_mints"], 4)
+                self.assertEqual(rep["daemon"]["active"]["port"], 49123)
+
+            # 2. Second 403 within 24h -> 3h radio silence locked state
+            ledger_path.write_text(json.dumps({
+                "version": 2,
+                "breaker": {"active": True, "requires_manual_reset": False, "until_ts": now + 10800, "reason": "24h second 403 radio silence"},
+                "waf_timestamps": [now - 5000, now - 60],
+                "events": [],
+            }), encoding="utf-8")
+            rep_rs = fr.build_report(ledger_path, tdir / "nogflow", cache_path, now=now)
+            self.assertEqual(rep_rs["health"], "locked")
+            self.assertEqual(rep_rs["status_label"], "无线电静默")
+            self.assertTrue(rep_rs["breaker"]["radio_silence"])
+            self.assertEqual(rep_rs["breaker"]["waf_hits_24h"], 2)
+
+    def test_model_breakers_no_default_heat_rest_and_extended_event_tags(self) -> None:
         now = 1_800_000_000.0
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
             ledger_path = tdir / "ledger.json"
             cache_path = tdir / "cache.json"
-            # 72 OK + 8 tag-case submitted image events = exact 80 submits across 24h (>10m ago) -> heat_rest_due True
+            # 72 OK + 8 tag-case submitted image events = 80 submits across 24h (>1h ago) -> heat_rest_due stays False in V2
             events = [
-                {"ts": now - 900 - i * 600, "action": "image_t2i", "model": "nano2", "quota_pool": "nano2_shared", "quota_units": 4, "credits": 0.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1}
+                {"ts": now - 4000 - i * 600, "action": "image_t2i", "model": "nano2", "quota_pool": "nano2_shared", "quota_units": 4, "credits": 0.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1}
                 for i in range(72)
             ]
-            # Extended outcome tags (use recaptcha_tokens=1 on older events >10m ago so 10m stays clear)
             tag_cases = [
                 ("WAF_403", 10, "WAF"),
                 ("AUTH_LOCK", 10, "WAF"),
@@ -413,11 +748,12 @@ class TestFlowReport(unittest.TestCase):
                 ("CONTENT_POLICY", 13, "POL"),
                 ("SAME_IMAGE_SUSPECT", 0, "DUP"),
                 ("TRANSPORT_TIMEOUT", 14, "TMO"),
-                ("HARD_BLOCK", 15, "BLK"),
+                ("SESSION_CLOSED", 15, "CLS"),
+                ("HARD_BLOCK", 16, "BLK"),
             ]
             for idx, (outcome, code, _tag) in enumerate(tag_cases):
                 events.append({
-                    "ts": now - 700 - idx,
+                    "ts": now - 3800 - idx,
                     "action": "image_t2i",
                     "model": "nano-pro",
                     "quota_pool": "nano_pro",
@@ -444,14 +780,16 @@ class TestFlowReport(unittest.TestCase):
             self.assertEqual(len(rep["model_breakers"]), 1)
             self.assertIn("nano_pro", rep["model_breakers"])
             self.assertEqual(rep["model_breakers"]["nano_pro"]["pool"], "nano_pro")
-            self.assertTrue(rep["image_quota"]["heat_rest_due"])
+            # V2 deprecated 80-submit forced heat rest (disabled by default)
+            self.assertEqual(rep["image_quota"]["heat_rest_every"], 0)
+            self.assertFalse(rep["image_quota"]["heat_rest_due"])
             self.assertGreaterEqual(rep["image_quota"]["daily_image_submits"], 80)
 
             tags_by_outcome = {ev["outcome"]: ev["tag"] for ev in rep["recent_events"]}
             for outcome, _code, expected_tag in tag_cases:
                 self.assertEqual(tags_by_outcome.get(outcome), expected_tag)
 
-    def test_single_flight_lock_and_workspace_project_rotation_scan(self) -> None:
+    def test_single_flight_lock_and_workspace_single_project_reuse_scan(self) -> None:
         now = 1_800_000_000.0
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
@@ -467,7 +805,7 @@ class TestFlowReport(unittest.TestCase):
                 self.assertTrue(sf1["active"])
                 self.assertIn(str(ppid), sf1["detail"])
 
-            # Video run + flow_project_index.json (50-seg rotation)
+            # Video run + flow_project_index.json (V2 single-project reuse: default limit == 0)
             vid_dir = ws / "work" / "ep02"
             vid_dir.mkdir(parents=True)
             (vid_dir / "flow_run_state.json").write_text(json.dumps({
@@ -479,7 +817,7 @@ class TestFlowReport(unittest.TestCase):
                 "projects": {"proj-v1": {"submitted_count": 32}},
             }), encoding="utf-8")
 
-            # Image run + flow_image_state.json (100-tile rotation)
+            # Image run + flow_image_state.json (V2 single-project reuse: default limit == 0)
             img_dir = ws / "work" / "ep02_img"
             img_dir.mkdir(parents=True)
             (img_dir / "flow_image_state.json").write_text(json.dumps({
@@ -499,10 +837,10 @@ class TestFlowReport(unittest.TestCase):
             self.assertIn("video", by_kind)
             self.assertIn("image", by_kind)
             self.assertEqual(by_kind["video"]["project_rotation"]["used"], 32)
-            self.assertEqual(by_kind["video"]["project_rotation"]["limit"], 50)
+            self.assertEqual(by_kind["video"]["project_rotation"]["limit"], 0)
             self.assertEqual(by_kind["image"]["completed"], 2)
             self.assertEqual(by_kind["image"]["project_rotation"]["used"], 76)
-            self.assertEqual(by_kind["image"]["project_rotation"]["limit"], 100)
+            self.assertEqual(by_kind["image"]["project_rotation"]["limit"], 0)
             self.assertEqual(by_kind["image"]["project_rotation"]["project_count"], 2)
 
 

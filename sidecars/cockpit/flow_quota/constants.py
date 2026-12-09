@@ -11,36 +11,76 @@ import platform
 import shutil
 from typing import Any
 
-REPORT_VERSION = 2
-CREDITS_CACHE_VERSION = 1
+REPORT_VERSION = 4
+CREDITS_CACHE_VERSION = 2
 CREDITS_HISTORY_MAX = 60
 
 WAF_WINDOW_SEC = 600.0
+WAF_RECOVERY_SEC = 3600.0  # 60-minute recovery window after 403 cooldown ends
+CHROME_LAUNCH_15M_SEC = 900.0
+CROSS_MODAL_COOLDOWN_SEC = 900.0  # 15m bidirectional image <-> video/upscale cooldown
+CROSS_MODAL_RECOVERY_COOLDOWN_SEC = 1800.0  # 30m during 60m WAF recovery
+CHAR_COOLDOWN_SEC = 900.0  # 15m cooldown after character setup
+CHAR_RECOVERY_COOLDOWN_SEC = 1800.0  # 30m during 60m WAF recovery
+UPSCALE_POST_VIDEO_COOLDOWN_SEC = 600.0  # 10m settle window after video generation before 1080p upscale
+DAEMON_IDLE_TIMEOUT_SEC = 1500.0
+DAEMON_PAGE_MAX_MINTS = 24
+DAEMON_RECOVERY_PAGE_MAX_MINTS = 12
+DAEMON_PAGE_MAX_AGE_SEC = 3300.0
+DAEMON_PAGE_IDLE_RECYCLE_SEC = 600.0
+DAEMON_RECOVERY_PAGE_MAX_AGE_SEC = 2700.0
 HOUR_SEC = 3600.0
 DAY_SEC = 86400.0
 WEEK_SEC = 7 * 86400.0
 MONTH_SEC = 30 * 86400.0
 LOCK_STALE_SEC = 600.0
 
-# Aligned with flow_traffic_guard.py TrafficPolicy (v2 cross-modal ledger)
+# Aligned with Google Flow V2 evidence-based unified guard (flow_traffic_guard.py)
 DEFAULT_MAX_RECAPTCHA_10M = 8
 MAX_RECAPTCHA_HARD_CEILING = 10
-PEAK_MAX_RECAPTCHA_10M = 6
-DEFAULT_MAX_PER_HOUR = 0  # <= 0 disables artificial hourly hard cap
-DEFAULT_MAX_PER_DAY = 36
+RECOVERY_MAX_RECAPTCHA_10M = 6
+PEAK_MAX_RECAPTCHA_10M = 6  # Only applied when apply_peak_slowdown=True (free tier)
+
+DEFAULT_MAX_PER_HOUR = 12
+RECOVERY_MAX_PER_HOUR = 6
+DEFAULT_MAX_PER_DAY = 60
+RECOVERY_MAX_PER_DAY = 24
 DEFAULT_MAX_DAILY_CREDITS = 600.0
 DEFAULT_MIN_REMAINING_CREDITS = 100.0
 DEFAULT_MIN_GAP_SEC = 35.0
-DEFAULT_IMAGE_MIN_GAP_SEC = 35.0
-DEFAULT_IMAGE_PEAK_GAP_SEC = 50.0
-DEFAULT_IMAGE_WAF_RECOVERY_GAP_SEC = 55.0
-DEFAULT_IMAGE_S2S_GAP_SEC = 65.0
-DEFAULT_IMAGE_S2S_PEAK_GAP_SEC = 75.0
-DEFAULT_IMAGE_S2S_RECOVERY_GAP_SEC = 80.0
-DEFAULT_IMAGE_FINISH_FLOOR_SEC = 12.0
-DEFAULT_IMAGE_HEAT_REST_EVERY = 80
-DEFAULT_PROJECT_ROTATE_TILES = 100
-DEFAULT_PROJECT_ROTATE_SEGMENTS = 50
+
+DEFAULT_IMAGE_MAX_PER_HOUR = 24
+RECOVERY_IMAGE_MAX_PER_HOUR = 15
+DEFAULT_IMAGE_S2S_MIN_SEC = 60.0
+DEFAULT_IMAGE_S2S_MAX_SEC = 80.0
+DEFAULT_IMAGE_S2S_RECOVERY_MIN_SEC = 80.0
+DEFAULT_IMAGE_S2S_RECOVERY_MAX_SEC = 110.0
+DEFAULT_IMAGE_FINISH_FLOOR_MIN_SEC = 15.0
+DEFAULT_IMAGE_FINISH_FLOOR_MAX_SEC = 22.0
+DEFAULT_IMAGE_FINISH_FLOOR_RECOVERY_MIN_SEC = 20.0
+DEFAULT_IMAGE_FINISH_FLOOR_RECOVERY_MAX_SEC = 30.0
+
+# Backward-compatible aliases kept for external callers/tests
+DEFAULT_IMAGE_MIN_GAP_SEC = DEFAULT_IMAGE_S2S_MIN_SEC
+DEFAULT_IMAGE_PEAK_GAP_SEC = DEFAULT_IMAGE_S2S_MIN_SEC
+DEFAULT_IMAGE_WAF_RECOVERY_GAP_SEC = DEFAULT_IMAGE_S2S_RECOVERY_MIN_SEC
+DEFAULT_IMAGE_S2S_GAP_SEC = DEFAULT_IMAGE_S2S_MIN_SEC
+DEFAULT_IMAGE_S2S_PEAK_GAP_SEC = DEFAULT_IMAGE_S2S_MIN_SEC
+DEFAULT_IMAGE_S2S_RECOVERY_GAP_SEC = DEFAULT_IMAGE_S2S_RECOVERY_MIN_SEC
+DEFAULT_IMAGE_FINISH_FLOOR_SEC = DEFAULT_IMAGE_FINISH_FLOOR_MIN_SEC
+
+# Deprecated V1 heuristics: disabled by default in V2 (0 = off)
+DEFAULT_IMAGE_HEAT_REST_EVERY = 0
+DEFAULT_PROJECT_ROTATE_TILES = 0
+DEFAULT_PROJECT_ROTATE_SEGMENTS = 0
+
+# Chrome cold-launch hard gate (reusing shared warm daemon costs 0)
+DEFAULT_MAX_CHROME_LAUNCHES_15M = 2
+RECOVERY_MAX_CHROME_LAUNCHES_15M = 1
+DEFAULT_MAX_CHROME_LAUNCHES_DAY = 8
+RECOVERY_MAX_CHROME_LAUNCHES_DAY = 8
+RECOVERY_MAX_CHROME_LAUNCHES_WINDOW = 2
+WAF_PROBE_REQUIRED_OK = 2
 
 # Built-in Google Flow video model catalog & fallback credit estimates.
 # Keep aligned with `gflow models --json`; actual per-run quotes vary by tier
@@ -83,7 +123,7 @@ VIDEO_MODELS: list[dict[str, Any]] = [
         "est_credits": 20.0,
         "max_duration": 8,
         "ref_cap": 3,
-        "retires_on": "2026-12-05",
+        "retires_on": "2026-12-07",
         "active": False,
     },
     {
@@ -93,7 +133,7 @@ VIDEO_MODELS: list[dict[str, Any]] = [
         "est_credits": 20.0,
         "max_duration": 10,
         "ref_cap": 7,
-        "retires_on": "2026-12-05",
+        "retires_on": "2026-12-07",
         "active": False,
     },
     {
@@ -103,27 +143,80 @@ VIDEO_MODELS: list[dict[str, Any]] = [
         "est_credits": 100.0,
         "max_duration": 8,
         "ref_cap": 0,
-        "retires_on": "2026-12-05",
+        "retires_on": "2026-12-07",
         "active": False,
     },
 ]
 
 IMAGE_MODELS: list[dict[str, Any]] = [
-    {"id": "nano-pro", "alias": "nano-pro", "label": "Nano Banana Pro", "pool": "nano_pro", "daily_cap": 500, "ref_cap": 10},
-    {"id": "nano2", "alias": "nano2", "label": "Nano Banana 2.1", "pool": "nano2_shared", "daily_cap": 1000, "ref_cap": 10},
-    {"id": "nano2-lite", "alias": "nano2-lite", "label": "Nano Banana 2 Lite", "pool": "nano2_shared", "daily_cap": 1000, "ref_cap": 3},
+    {"id": "nano3", "alias": "nano3", "label": "Nano Banana 3", "pool": "nano3_1k", "daily_cap": 600, "safe_daily_cap": 560, "ref_cap": 14, "retires_on": None, "active": True},
+    {"id": "nano2", "alias": "nano2", "label": "Nano Banana 2.1", "pool": "nano2_shared", "daily_cap": 1000, "safe_daily_cap": 960, "ref_cap": 10, "retires_on": None, "active": True},
+    {"id": "nano2-lite", "alias": "nano2-lite", "label": "Nano Banana 2 Lite", "pool": "nano2_shared", "daily_cap": 1000, "safe_daily_cap": 960, "ref_cap": 3, "retires_on": None, "active": True},
+    {"id": "nano-pro", "alias": "nano-pro", "label": "Nano Banana Pro", "pool": "nano_pro", "daily_cap": 500, "safe_daily_cap": 480, "ref_cap": 10, "retires_on": "2026-12-22", "active": True},
 ]
 
-IMAGE_QUOTA_POOLS: list[dict[str, Any]] = [
-    {"id": "nano_pro", "label": "Nano Banana Pro", "cap": 500, "unit": "张", "note": "独立池 · 4x=125镜"},
-    {"id": "nano2_shared", "label": "Nano Banana 2 / Lite", "cap": 1000, "unit": "张", "note": "2.1与Lite共享 · 4x=250镜"},
-    {"id": "image_upscale_2k", "label": "图片 2K 放大", "cap": 200, "unit": "次", "note": "0积分 · 仅Flow图"},
-    {"id": "image_upscale_4k", "label": "图片 4K 放大", "cap": 200, "unit": "次", "note": "Ultra专属 · 0积分"},
+_IMAGE_POOLS = [
+    ("nano3_1k", "Nano Banana 3 · 1K", "张"),
+    ("nano2_shared", "Nano Banana 2 / Lite", "张"),
+    ("nano_pro", "Nano Banana Pro", "张"),
+    ("image_upscale_2k", "图片 2K 放大", "次"),
+    ("image_upscale_4k", "图片 4K 放大", "次"),
 ]
+_TIER_CAPS = {
+    # Aligned with Google Help 16729550/16352836 & flow_traffic_guard.py (2026-12-09)
+    "ultra": [
+        (560, 600, "主力 · 官池 600"),
+        (960, 1000, "官池 1000"),
+        (480, 500, "官池 500 · 12/22退役"),
+        (460, 500, "官池 500"),
+        (100, 200, "官池 200"),
+    ],
+    "pro": [
+        (140, 150, "主力 · 官池 150"),
+        (960, 1000, "官池 1000"),
+        (0, 0, "仅 Ultra · 12/22退役"),
+        (460, 500, "官池 500"),
+        (0, 0, "仅 Ultra 支持"),
+    ],
+    "free": [
+        (18, 20, "主力 · 官池 20"),
+        (380, 400, "官池 400"),
+        (0, 0, "仅 Ultra · 12/22退役"),
+        (180, 200, "官池 200"),
+        (0, 0, "仅 Ultra 支持"),
+    ],
+}
+IMAGE_QUOTA_POOLS_BY_TIER = {
+    tier: [
+        {"id": pid, "label": label, "unit": unit, "cap": cap, "safe_cap": cap, "official_cap": official,
+         "supported": official > 0, "note": note}
+        for (pid, label, unit), (cap, official, note) in zip(_IMAGE_POOLS, caps)
+    ]
+    for tier, caps in _TIER_CAPS.items()
+}
+IMAGE_QUOTA_POOLS = IMAGE_QUOTA_POOLS_BY_TIER["ultra"]
+
+
+def normalize_account_tier(value: Any, default: str = "ultra") -> str:
+    """Normalize a subscription name, preserving the legacy Ultra default."""
+    name = str(value or "").strip().lower()
+    return name if name in _TIER_CAPS else default
+
+
 IMAGE_POOL_BY_ID: dict[str, dict[str, Any]] = {p["id"]: p for p in IMAGE_QUOTA_POOLS}
 
 IMAGE_MODEL_BY_ID: dict[str, dict[str, Any]] = {m["id"]: m for m in IMAGE_MODELS}
 IMAGE_MODEL_ALIAS_TO_ID: dict[str, str] = {
+    "nano3": "nano3",
+    "nano-3": "nano3",
+    "nano_3": "nano3",
+    "nano-banana-3": "nano3",
+    "nano_banana_3": "nano3",
+    "nanobanana3": "nano3",
+    "beluga_thinking_med": "nano3",
+    "beluga-thinking-med": "nano3",
+    "paper_volcano": "nano3",
+    "paper-volcano": "nano3",
     "nano2": "nano2",
     "nano2.1": "nano2",
     "nano21": "nano2",
@@ -156,9 +249,13 @@ MODEL_ALIAS_TO_ID["omni-1.2"] = "omni_1_2_flash"
 MODEL_ALIAS_TO_ID["veo_3_1_lite_lp"] = "veo_3_1_lite_lower_priority"
 
 VIDEO_ACTIONS = frozenset({"t2v", "i2v", "r2v", "upscale", "character", "video"})
+VIDEO_GENERATION_ACTIONS = frozenset({"t2v", "i2v", "r2v", "upscale", "video"})
+VIDEO_SUBMIT_ACTIONS = frozenset({"t2v", "i2v", "r2v", "video"})
 IMAGE_ACTIONS = frozenset({"t2i", "i2i", "image_t2i", "image_i2i", "image_upscale"})
+SYSTEM_ACTIONS = frozenset({"chrome_launch"})
 ALL_FLOW_ACTIONS = VIDEO_ACTIONS | IMAGE_ACTIONS
-# Actions sharing the same reCAPTCHA Enterprise sitekey (free character create = 0 token)
+ALL_LEDGER_ACTIONS = ALL_FLOW_ACTIONS | SYSTEM_ACTIONS
+# Actions sharing the same reCAPTCHA Enterprise sitekey (free character create & chrome_launch = 0 token)
 RECAPTCHA_ACTIONS = frozenset({
     "t2v", "i2v", "r2v", "upscale", "video",
     "t2i", "i2i", "image_t2i", "image_i2i", "image_upscale",
@@ -219,6 +316,8 @@ def infer_image_quota_pool(action: str, model: str = "", scale: str = "") -> str
         sc = str(scale or model or "2k").strip().lower()
         return "image_upscale_4k" if "4k" in sc else "image_upscale_2k"
     cid = canonical_model_id(model)
+    if not cid or cid == "nano3":
+        return "nano3_1k"
     return "nano_pro" if cid == "nano-pro" else "nano2_shared"
 
 

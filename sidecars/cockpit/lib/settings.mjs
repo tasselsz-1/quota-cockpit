@@ -5,11 +5,12 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname } from 'node:path';
 
-export const FLOW_POLICY_VERSION = 2;
+export const FLOW_POLICY_VERSION = 4;
 
 export const DEFAULT_SETTINGS = {
   softCap: 54,
@@ -19,11 +20,14 @@ export const DEFAULT_SETTINGS = {
   anchorMode: 'auto',
   flowPolicyVersion: FLOW_POLICY_VERSION,
   flowMaxRecaptcha10m: 8,
-  flowMaxPerHour: 0,
-  flowMaxPerDay: 36,
+  flowMaxPerHour: 12,
+  flowMaxPerDay: 60,
+  flowImageMaxPerHour: 24,
   flowMaxDailyCredits: 600,
   flowMinCredits: 100,
   flowMinGapSec: 35,
+  flowTier: 'paid',
+  flowAccountMeta: {},
 };
 
 export function clampInt(val, min, max, fallback) {
@@ -39,18 +43,48 @@ export function migrateLegacyFlowDefaults(raw) {
   const hr = raw.flowMaxPerHour ?? raw.flow_max_per_hour;
   const day = raw.flowMaxPerDay ?? raw.flow_max_per_day;
   const cr = raw.flowMaxDailyCredits ?? raw.flow_max_daily_credits;
-  // Auto-upgrade only exact v1 defaults (6 / 20 / 400); preserve any custom thresholds.
-  if (Number(hr) === 6 && Number(day) === 20 && Number(cr) === 400) {
+  // Auto-upgrade exact v1 defaults (6 / 20 / 400) or v2 defaults (0 / 36 / 600);
+  // preserve any custom thresholds while filling newly added V2 evidence-based fields.
+  const isV1Default = Number(hr) === 6 && Number(day) === 20 && Number(cr) === 400;
+  const isV2Default = Number(hr) === 0 && Number(day) === 36 && Number(cr) === 600;
+  if (ver < 3 && (isV1Default || isV2Default)) {
     return {
       ...raw,
       flowPolicyVersion: FLOW_POLICY_VERSION,
       flowMaxRecaptcha10m: raw.flowMaxRecaptcha10m ?? raw.flow_max_recaptcha_10m ?? DEFAULT_SETTINGS.flowMaxRecaptcha10m,
       flowMaxPerHour: DEFAULT_SETTINGS.flowMaxPerHour,
       flowMaxPerDay: DEFAULT_SETTINGS.flowMaxPerDay,
+      flowImageMaxPerHour: raw.flowImageMaxPerHour ?? raw.flow_image_max_per_hour ?? DEFAULT_SETTINGS.flowImageMaxPerHour,
       flowMaxDailyCredits: DEFAULT_SETTINGS.flowMaxDailyCredits,
+      flowTier: raw.flowTier ?? raw.flow_tier ?? DEFAULT_SETTINGS.flowTier,
     };
   }
-  return raw;
+  return {
+    ...raw,
+    flowPolicyVersion: FLOW_POLICY_VERSION,
+    flowImageMaxPerHour: raw.flowImageMaxPerHour ?? raw.flow_image_max_per_hour ?? DEFAULT_SETTINGS.flowImageMaxPerHour,
+    flowTier: raw.flowTier ?? raw.flow_tier ?? DEFAULT_SETTINGS.flowTier,
+  };
+}
+
+function normalizeFlowAccountMeta(raw) {
+  const entries = [];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  for (const [profile, value] of Object.entries(raw)) {
+    if (!profile || profile.length > 128 || /[\\/:<>"|\x00-\x1f]/.test(profile) ||
+        profile.startsWith('-') || ['.', '..', '__proto__', 'constructor', 'prototype'].includes(profile)) continue;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const item = {};
+    for (const key of ['label', 'familyGroup']) {
+      if (typeof value[key] === 'string') item[key] = value[key].replace(/[\x00-\x1f]/g, '').trim().slice(0, 80);
+    }
+    if (['ultra', 'pro', 'free'].includes(value.tier)) item.tier = value.tier;
+    for (const key of ['shareCredits', 'shareImagePools']) {
+      if (typeof value[key] === 'boolean') item[key] = value[key];
+    }
+    entries.push([profile, item]);
+  }
+  return Object.fromEntries(entries);
 }
 
 export function normalizeSettings(raw, base = DEFAULT_SETTINGS) {
@@ -87,6 +121,12 @@ export function normalizeSettings(raw, base = DEFAULT_SETTINGS) {
     1000,
     Math.max(minFlowDay, b.flowMaxPerDay ?? DEFAULT_SETTINGS.flowMaxPerDay),
   );
+  const flowImageMaxPerHour = clampInt(
+    obj.flowImageMaxPerHour ?? obj.flow_image_max_per_hour,
+    0,
+    200,
+    b.flowImageMaxPerHour ?? DEFAULT_SETTINGS.flowImageMaxPerHour,
+  );
   const flowMaxDailyCredits = clampInt(
     obj.flowMaxDailyCredits ?? obj.flow_max_daily_credits,
     10,
@@ -105,6 +145,8 @@ export function normalizeSettings(raw, base = DEFAULT_SETTINGS) {
     600,
     b.flowMinGapSec ?? DEFAULT_SETTINGS.flowMinGapSec,
   );
+  const tierRaw = String(obj.flowTier ?? obj.flow_tier ?? b.flowTier ?? DEFAULT_SETTINGS.flowTier).trim().toLowerCase();
+  const flowTier = tierRaw === 'free' ? 'free' : 'paid';
   return {
     softCap,
     hardCap,
@@ -115,9 +157,12 @@ export function normalizeSettings(raw, base = DEFAULT_SETTINGS) {
     flowMaxRecaptcha10m,
     flowMaxPerHour,
     flowMaxPerDay,
+    flowImageMaxPerHour,
     flowMaxDailyCredits,
     flowMinCredits,
     flowMinGapSec,
+    flowTier,
+    flowAccountMeta: normalizeFlowAccountMeta(obj.flowAccountMeta ?? b.flowAccountMeta),
   };
 }
 
@@ -136,20 +181,40 @@ export function createSettingsStore(settingsPath) {
     return { ...DEFAULT_SETTINGS };
   }
 
+  function fileStamp() {
+    try {
+      const st = statSync(settingsPath);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return '';
+    }
+  }
+
+  let lastStamp = fileStamp();
   let current = load();
 
-  function save(next, base = current) {
+  function get() {
+    const stamp = fileStamp();
+    if (stamp !== lastStamp) {
+      lastStamp = stamp;
+      current = load();
+    }
+    return current;
+  }
+
+  function save(next, base = get()) {
     const clean = normalizeSettings(next, base);
     mkdirSync(dir, { recursive: true });
     const tmp = `${settingsPath}.tmp.${process.pid}`;
     writeFileSync(tmp, JSON.stringify(clean, null, 2), 'utf8');
     renameSync(tmp, settingsPath);
+    lastStamp = fileStamp();
     current = clean;
     return clean;
   }
 
   return {
-    get: () => current,
+    get,
     load,
     save,
   };

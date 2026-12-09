@@ -37,6 +37,9 @@
     pinToast: null,
     calResetArmUntil: 0,
     flowSyncing: false,
+    flowSyncingProfile: '',
+    flowPendingProfiles: new Set(),
+    flowSelectedAccount: 'all',
     flowToast: null,
     flowSettingsToast: null,
   };

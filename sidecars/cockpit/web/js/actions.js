@@ -85,15 +85,17 @@
     }
   }
 
-  async function syncFlowCredits() {
-    if (state.flowSyncing) return;
+  async function syncFlowCredits(profile = '') {
+    if (state.flowPendingProfiles.has(profile)) return;
+    state.flowPendingProfiles.add(profile);
+    state.flowSyncingProfile = profile;
     state.flowSyncing = true;
     state.flowToast = null;
     renderFn(true);
     try {
       const res = await window.sidecar.fetch('/api/flow/sync-credits', {
         method: 'POST',
-        body: JSON.stringify({ workspace: state.workspace }),
+        body: JSON.stringify({ workspace: state.workspace, profile }),
       });
       const json = await res.json();
       if (state.dash && json.flowQuota) {
@@ -105,11 +107,13 @@
         throw new Error(json.error || json.sync?.error || `HTTP ${res.status}`);
       }
       const tot = json.sync?.total_credits ?? json.flowQuota?.credits?.synced_total;
-      state.flowToast = { id: Date.now(), msg: `已同步 Flow 真实余额：${fmtCredits(tot)} 积分`, err: false };
+      state.flowToast = { id: Date.now(), msg: `已同步 ${profile || 'Flow'} 真实余额：${fmtCredits(tot)} 积分`, err: false };
     } catch (err) {
-      state.flowToast = { id: Date.now(), msg: `同步未完成：${err.message}`, err: true };
+      state.flowToast = { id: Date.now(), msg: `${profile || 'Flow'} 同步未完成：${err.message}`, err: true };
     } finally {
-      state.flowSyncing = false;
+      state.flowPendingProfiles.delete(profile);
+      state.flowSyncing = state.flowPendingProfiles.size > 0;
+      state.flowSyncingProfile = [...state.flowPendingProfiles].at(-1) || '';
       renderFn(true);
     }
   }

@@ -207,13 +207,15 @@ function buildFixtureDashboard() {
       hardCap: 60,
       tokenCap: 0,
       countMode: 'attempts',
-      flowPolicyVersion: 2,
+      flowPolicyVersion: 4,
       flowMaxRecaptcha10m: 8,
-      flowMaxPerHour: 0,
-      flowMaxPerDay: 36,
+      flowMaxPerHour: 12,
+      flowMaxPerDay: 60,
+      flowImageMaxPerHour: 24,
       flowMaxDailyCredits: 600,
       flowMinCredits: 100,
       flowMinGapSec: 35,
+      flowTier: 'paid',
     },
     imageQuota: {
       model: 'gemini-3.1-flash-image',
@@ -371,6 +373,7 @@ function buildFixtureDashboard() {
         waf_window_tokens: 2,
         waf_video_tokens: 1,
         waf_image_tokens: 1,
+        waf_window_upload_tokens: 1,
         waf_effective_limit: 8,
         waf_configured_limit: 8,
         waf_pct: 25,
@@ -378,41 +381,86 @@ function buildFixtureDashboard() {
         waf_full_clear_ts: now + 500,
         waf_schedule: [{ recover_ts: now + 300, count: 2, credits: 10 }],
         is_peak_hours: false,
+        apply_peak_slowdown: false,
+        peak_slowdown_active: false,
         recent_waf_recovery: false,
-        hour_enabled: false,
+        in_waf_probe_phase: false,
+        post_waf_ok_count: 0,
+        waf_probe_required_ok: 2,
+        hour_enabled: true,
         hour_used: 2,
-        hour_limit: 0,
-        hour_pct: 0,
+        hour_limit: 12,
+        hour_configured_limit: 12,
+        hour_pct: 17,
+        image_hour_enabled: true,
+        image_hour_used: 4,
+        image_hour_limit: 24,
+        image_hour_configured_limit: 24,
+        image_hour_pct: 17,
         day_used: 4,
         day_character_used: 0,
-        day_limit: 36,
-        day_pct: 11,
+        day_limit: 60,
+        day_configured_limit: 60,
+        day_pct: 7,
         day_credits_used: 40,
         day_credits_limit: 600,
         day_credits_pct: 7,
         day_credits_remaining: 560,
+        all_modal_hour_count: 6,
+        all_modal_day_count: 10,
+        image_day_count: 6,
+        video_day_count: 4,
+        last_modality: 'image',
+        cross_modal_cooldown_sec: 900,
+        cross_modal_ready_ts: now + 600,
+        cross_modal_cooldown_remaining_sec: 600,
+        cross_modal_blocked_target: 'video',
+        char_cooldown_remaining_sec: 0,
+        upscale_post_video_cooldown_remaining_sec: 0,
         bottleneck_pct: 25,
         hour_next_recover_ts: now + 1800,
         hour_full_clear_ts: now + 1800,
+        image_hour_next_recover_ts: now + 2400,
         day_next_recover_ts: now + 36000,
         min_gap_wait_sec: 0,
-        effective_s2s_gap_sec: 75,
+        effective_s2s_gap_sec: 60,
+        s2s_range_sec: [60, 80],
+        f2s_range_sec: [15, 22],
       },
-      breaker: { open: false, requires_manual_reset: false },
+      daemon: {
+        alive: true,
+        count: 1,
+        active: { pid: 12345, profile: 'default', port: 49123, page_mints: 3, page_max_mints: 10, page_age_sec: 600, page_max_age_sec: 3600 },
+        effective_page_max_mints: 10,
+        effective_page_max_age_sec: 3600,
+      },
+      chrome_launches: {
+        used_15m: 1,
+        limit_15m: 2,
+        pct_15m: 50,
+        used_day: 2,
+        limit_day: 8,
+        pct_day: 25,
+        blocked: false,
+        daemon_reused_24h: 8,
+      },
+      breaker: { open: false, requires_manual_reset: false, radio_silence: false, waf_hits_24h: 0 },
+      upload_breaker: { open: false, until_ts: 0, remaining_sec: 0, reason: '' },
       model_breakers: {},
       image_quota: {
         daily_image_submits: 6,
-        heat_rest_every: 80,
+        heat_rest_every: 0,
         heat_rest_due: false,
         pools: [
-          { id: 'nano_pro', label: 'Nano Banana Pro', used: 8, submits: 2, cap: 500, pct: 2, remaining: 492, unit: '张', note: 'Pro (hero)', breaker: null },
-          { id: 'nano2_shared', label: 'Nano Banana 2.1 / 2 Lite', used: 16, submits: 4, cap: 1000, pct: 2, remaining: 984, unit: '张', note: '2.1 + 2 Lite 共享池', breaker: null },
-          { id: 'image_upscale_2k', label: '图片 2K 放大', used: 0, submits: 0, cap: 200, pct: 0, remaining: 200, unit: '次', note: '2K 独立日池', breaker: null },
-          { id: 'image_upscale_4k', label: '图片 4K 放大', used: 2, submits: 2, cap: 200, pct: 1, remaining: 198, unit: '次', note: '4K 独立日池', breaker: null },
+          { id: 'nano3_1k', label: 'Nano Banana 3 · 1K', used: 12, submits: 3, cap: 560, safe_cap: 560, official_cap: 600, pct: 2, remaining: 548, unit: '张', note: '主力 · 官池 600', breaker: null },
+          { id: 'nano2_shared', label: 'Nano Banana 2 / Lite', used: 16, submits: 4, cap: 960, safe_cap: 960, official_cap: 1000, pct: 2, remaining: 944, unit: '张', note: '2.1与Lite共享 · 官池1000', breaker: null },
+          { id: 'nano_pro', label: 'Nano Banana Pro', used: 8, submits: 2, cap: 480, safe_cap: 480, official_cap: 500, pct: 2, remaining: 472, unit: '张', note: '独立池 · 官池500 · 12/22退役', breaker: null },
+          { id: 'image_upscale_2k', label: '图片 2K 放大', used: 0, submits: 0, cap: 460, safe_cap: 460, official_cap: 500, pct: 0, remaining: 460, unit: '次', note: '0积分 · 官池500', breaker: null },
+          { id: 'image_upscale_4k', label: '图片 4K 放大', used: 2, submits: 2, cap: 100, safe_cap: 100, official_cap: 200, pct: 2, remaining: 98, unit: '次', note: 'Ultra专属 · 官池200', breaker: null },
         ],
       },
       locks: { profile_busy: false, profile_detail: '', single_flight: { present: false, active: false, pid: 0, age_sec: 0, detail: '' } },
-      policy: { min_gap_sec: 35, max_recaptcha_10m: 8, effective_max_recaptcha_10m: 8, max_per_hour: 0 },
+      policy: { min_gap_sec: 35, max_recaptcha_10m: 8, effective_max_recaptcha_10m: 8, max_per_hour: 12, image_max_per_hour: 24 },
       model_estimates: [{ id: 'veo_3_1_lite', label: 'Veo 3.1 Lite', max_duration: 8, ref_cap: 3, unit_credits: 10, est_segments: 108, recent_30d_ok: 4, recent_30d_fail: 0 }],
       retiring_models: [],
       usage: {
@@ -540,9 +588,15 @@ test('end-to-end VM execution of all 10 classic scripts renders all 5 tabs witho
   QC.setTab('flow');
   const flowHtml = viewEl.innerHTML;
   assert.ok(flowHtml.includes('10 分钟合并 WAF 令牌'), 'Flow tab must render 10m cross-modal WAF wall');
-  assert.ok(flowHtml.includes('Flow 0 积分生图与放大日池'), 'Flow tab must render 0-credit image & upscale daily pools');
-  assert.ok(flowHtml.includes('Nano Banana 2.1'), 'Flow tab must display image pool labels');
-  assert.ok(flowHtml.includes('1 小时视频硬限已关闭'), 'Flow tab must indicate disabled 1h hard cap when hour_limit is 0');
+  assert.ok(flowHtml.includes('共享热会话 Daemon'), 'Flow tab must render shared warm daemon card');
+  assert.ok(flowHtml.includes('Chrome 冷启硬闸门'), 'Flow tab must render Chrome cold-launch hard gate');
+  assert.ok(flowHtml.includes('1 小时视频硬顶'), 'Flow tab must render V2 1h video cap (12/h)');
+  assert.ok(flowHtml.includes('1 小时生图硬顶'), 'Flow tab must render V2 1h image cap (24/h)');
+  assert.ok(flowHtml.includes('Flow 0 积分生图与放大五日池'), 'Flow tab must render 0-credit image & upscale daily pools');
+  assert.ok(flowHtml.includes('Nano Banana 3 · 1K'), 'Flow tab must display Nano Banana 3 pool label');
+  assert.ok(flowHtml.includes('Nano Banana 2 / Lite'), 'Flow tab must display image pool labels');
+  assert.ok(flowHtml.includes('官池 16/1000'), 'Flow tab must display dual-line official pool reference');
+  assert.ok(!flowHtml.includes('建议深休'), 'Flow tab must NOT render deprecated 80-submit heat rest warning');
 
   QC.setTab('context');
   const contextHtml = viewEl.innerHTML;
@@ -603,4 +657,47 @@ test('preserves public ledger text, actions callback wiring, and setTab order', 
   assert.ok(appSrc.includes('setActionsCallbacks({ render })'), 'app.js must wire render callback into actions.js');
   assert.ok(appSrc.includes('QC.render = render;'), 'app.js must expose QC.render');
   assert.ok(appSrc.includes('QC.setTab = setTab;'), 'app.js must expose QC.setTab');
+});
+
+test('Flow account rows select a profile and render grouped usage and escaped account settings', async () => {
+  const d = buildFixtureDashboard();
+  const base = d.flowQuota;
+  const members = ['first', 'second', 'third', 'fourth'];
+  const accounts = members.map((profile, i) => ({
+    ...base, profile, label: i === 2 ? '<Third>' : profile, tier: i === 2 ? 'pro' : 'ultra',
+    family_group: i < 2 ? 'home' : '', credit_pool_id: 'c' + i, image_pool_id: 'pool',
+    recent_events: [{ ts: i + 1, title: 'event-' + profile, tag: 'OK', action: 't2i' }],
+  }));
+  const pool = { id: 'pool', tier: 'ultra', family_group: 'home', shared: true, members: members.slice(0, 2),
+    pools: [{ id: 'nano_pro', label: 'Nano Banana Pro', cap: 480, official_cap: 500,
+      used: 8, submits: 2, member_usage: { first: 4, second: 4 } }] };
+  d.flowQuota = { ...base, multi_account: true, accounts, image_pools: [pool],
+    credit_pools: [{ id: 'c2', shared: false, members: ['third'], estimated_total: 100, member_usage: { third: 3 } }] };
+  const sent = [];
+  const { sandbox, elementsById } = createDomSandbox({ dashboardPayload: d, fetchImpl: async (url, opts) => {
+    if (url === '/api/flow/sync-credits') sent.push(JSON.parse(opts.body));
+    return { ok: true, json: async () => String(url).startsWith('/api/dashboard') ? d : { ok: true, sync: { total_credits: 100 } } };
+  } });
+  const ctx = vm.createContext(sandbox);
+  for (const name of EXPECTED_JS_ORDER) vm.runInContext(readText('js/' + name), ctx);
+  await new Promise((resolve) => setImmediate(resolve));
+  const qc = sandbox.window.__QC__;
+  const view = elementsById.get('view');
+  assert.match(view.innerHTML, /data-flow-account="fourth"/);
+  qc.setTab('flow');
+  assert.match(view.innerHTML, /全部总览/);
+  assert.match(view.innerHTML, /first 4 · second 4/);
+  assert.match(view.innerHTML, /event-fourth/);
+  assert.match(view.innerHTML, /&lt;Third&gt;/);
+  assert.doesNotMatch(view.innerHTML, /<Third>/);
+  const click = (selector, dataset) => view.dispatchEvent({ type: 'click', target: {
+    closest: (s) => s === selector ? { dataset } : null,
+  } });
+  click('[data-flow-account]', { flowAccount: 'third' });
+  assert.equal(qc.state.flowSelectedAccount, 'third');
+  assert.match(view.innerHTML, /event-third/);
+  assert.doesNotMatch(view.innerHTML, /event-fourth/);
+  click('[data-flow-sync]', { profile: 'third' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent[0].profile, 'third');
 });

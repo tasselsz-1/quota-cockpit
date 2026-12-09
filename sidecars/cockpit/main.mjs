@@ -4,11 +4,12 @@
 // 1. Image Generation Quota (`quota_report.py`): 5h rolling/429-locked window,
 //    24h/7d stats, EOF tracking, empirical 429 ceiling calibration, and
 //    optional workspace `api_call_ledger.json` linking.
-// 2. Google Flow Cross-Modal Quota (`flow_report.py`): local zero-network v2
-//    shared traffic ledger (10m combined WAF token wall with peak/recovery
-//    clamping, 0-credit daily image/upscale pools, 80-submit heat-rest, 24h
-//    video soft budget, global + per-model breakers, single-flight lock,
-//    gflow.db 30d history, project rotation scans, and on-demand credit sync).
+// 2. Google Flow Cross-Modal Quota (`flow_report.py`): local zero-network V2.1
+//    multi-account & family-group monitor (per-account 10m WAF wall, 60m recovery
+//    & 2-stage probe, 3h radio silence, upload 429 breaker, warm daemon & Chrome
+//    cold-launch gates, bidirectional cross-modal cooldowns, 5 zero-credit daily
+//    image/upscale pools incl. Nano Banana 3, shared credit/image pools, gflow.db
+//    30d history, project rotation scans, and per-profile on-demand credit sync).
 // 3. Live Dual Quota Pools (`GetAvailableModels` + `RetrieveUserQuotaSummary` RPCs):
 //    Pool A (Google Gemini) vs Pool B (Claude / OpenAI) 5-hour & weekly remaining %,
 //    reset times, active model pool highlighting, and cross-pool routing advice.
@@ -136,7 +137,7 @@ app.api('/api/flow/sync-credits', async (data) => {
   try {
     const workspace = String(data.workspace || '').trim();
     const forceIgnoreBusy = data.force === true || data.force === '1';
-    const flowQuota = await reportsService.syncFlowCredits(workspace, forceIgnoreBusy);
+    const flowQuota = await reportsService.syncFlowCredits(workspace, { profile: data.profile, forceIgnoreBusy });
     const syncRes = flowQuota?.sync_result || {};
     return {
       ok: Boolean(syncRes.ok),

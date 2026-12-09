@@ -2,7 +2,7 @@
 
 > Antigravity 2.0 侧边栏四合一实时监控插件（Sidecar AUX Pane）——零模型 Token 消耗、零外部 npm 依赖、严格只读本地数据。
 >
-> A zero-token, zero-dependency Antigravity 2.0 side-pane plugin combining **5h & 7d Rolling Image Generation Quota**, **Dual Model Quota Pools (5h + Weekly Rolling Recovery Forecast)**, **Exact Conversation Context & Prompt Cache Hit Analytics**, and **Google Flow Cross-Modal (Video + 0-Credit Image/Upscale) Quota & 10m WAF Monitor** in one dashboard.
+> A zero-token, zero-dependency Antigravity 2.0 side-pane plugin combining **5h & 7d Rolling Image Generation Quota**, **Dual Model Quota Pools (5h + Weekly Rolling Recovery Forecast)**, **Exact Conversation Context & Prompt Cache Hit Analytics**, and **Google Flow V2.1 Multi-Account Cross-Modal (Video + 5 Zero-Credit Image/Upscale Pools incl. Nano Banana 3) & WAF Monitor** in one dashboard.
 
 > **快速开发与排查导航**：本项目已完成全量模块化拆分，请优先查阅 [`PROJECT_INDEX.md`](./PROJECT_INDEX.md)（按改动意图秒定位到对应小文件与函数行号，无需通读整文件；改动后运行 `python scripts/generate_index.py` 刷新索引）。
 
@@ -27,11 +27,18 @@
 - **对话步数监控**：紧邻 Prompt 缓存命中下方实时展示对话原生 `steps` 步数（自动区分压缩后本段步数与整场总步数，细分用户提问 / 模型调用 / 工具执行 / 系统 / 压缩次数）。
 - 支持一键复制纯文本报告（含 Prompt 缓存与步数摘要），便于定位长会话上下文膨胀或配合 `/compact` 瘦身。
 
-### 4. Google Flow 生视频/生图配额 · 10m 跨模态 WAF 令牌墙 + 0 积分生图四日池 + 账号积分与 24h 视频软预算
-- **毫秒级纯本地零风控监控（`flow_report.py` / `flow_quota/`）**：日常刷新严格只读本地 `v2` 共享账本（`~/.gemini/gflow_traffic_ledger.json`）、跨模态单飞锁（`~/.gemini/gflow_single_flight.lock`）与 `gflow-cli` SQLite 数据库（`gflow.db?mode=ro`），零网络请求、零浏览器启动、零 Profile 锁争抢；未安装 `gflow-cli` 时优雅降级。
-- **10m 跨模态 WAF 令牌墙（核心控流）**：视频提交、生图提交（含 4x）与 2K/4K 放大合并计算 10 分钟 reCAPTCHA 令牌（默认 `8` 次，非高峰可配置上限 `10`；UTC 14:00–17:00 / 北京时间 22:00–01:00 高峰期或 24h 内发生 WAF 后的恢复期自动压回 `≤ 6`；`character` 建卡与本地未发包失败 `0 token` 不占窗）；1h 人为上限默认关闭（`0`），由 10m WAF 墙 + 跨模态最小间隔（`35s`）+ 生图 Start-to-Start 节拍（`65/75/80s`）接管。
-- **0 积分生图与 2K/4K 放大四日池 + 80 次大休**：按 Ultra 5x 日额独立追踪 `Nano Banana Pro (500)`、`Nano Banana 2.1 / 2 Lite 共享池 (1,000)`、`2K 放大 (200)`、`4K 放大 (200)`（4x 生图按 `quota_units=4` 累计），支持单池 `model_breakers` 独立隔离告警与日累计 `80` 次防热大休提醒。
-- **手动按需同步真实积分 + 24h 视频软预算 & 退役隔离**：因代理环境下 `gflow credits` 会回退浏览器读取，真实余额采用一键手动同步（`POST /api/flow/sync-credits`，自动检测活跃 Profile 锁避让冲突并落盘 `flow-credits-cache.json`）；两次同步之间依据本地账本自动扣点估算净可用余额（默认保留 `100` 积分底线），换算 `Veo 3.1 Lite`（~10 积分）、`Omni Flash 1.2`（~20 积分）、`Veo 3.1 Lite LP`（~10 积分）剩余可生成段数（标注 `1080p` 超分免费），并将 `2026-12-05` 即将退役模型隔离折叠；24h 视频软预算默认 `36` 次 / `600` 积分；命中全局 WAF/429 熔断或单池隔离时高亮提醒；无全局账本时自动降级由 `gflow.db` 驱动，同时支持联动工作区可选的 `flow_run_state.json`、`flow_project_index.json`（50 段项目轮换）与 `flow_image_state.json`（100 tiles 项目轮换）。
+### 4. Google Flow V2.1 多账号监控 · 家庭组共享 + 0 积分生图五日池 + 跨模态防风控
+- **动态多账号发现与单号明细（`flow_report.py` / `flow_quota/`）**：自动合并隔离配置、`gflow.db`（只读 `?mode=ro`）的 `profiles/operations`、积分缓存与分账号账本；配置按 `--accounts-config`、`GFLOW_ACCOUNTS_CONFIG`、工作区 `flow_accounts.json` / `.gflow/flow_accounts.json`（及可选 `.agents/skills/*/scripts/flow_accounts.json`）顺序查找；支持在面板内为各账号配置套餐与家庭组并持久化至插件设置 `flowAccountMeta`；总览按账号列出状态，点击任意账号行可切入该号独立明细，未安装 `gflow-cli` 时优雅降级。
+- **家庭组共享积分与生图日池 + 严格隔离风控状态**：同一家庭组可分别启用 **积分共享**（取成员最新成功同步余额扣除全组后续消耗）与 **生图池共享**（按滚动 24h 汇总成员产量与提交次数，采用组内最高套餐上限，保留各成员分摊与单池熔断来源；4x 生图计 1 次提交、4 张产量）。各账号的 10m 提交/上传 WAF 令牌、1h/24h 窗口、403/429 熔断、3h 无线电静默、60m 恢复期与两阶探针、上传侧 429 独立锁、双向跨模态冷却、共享热 Daemon、Chrome 冷启闸门与单飞锁均**严格独立，绝不合并**。
+- **0 积分生图与 2K/4K 放大双线五日池（含 Nano Banana 3）**：同时追踪本地警戒值与套餐官池上限：
+
+  | 套餐（本地警戒值 / 套餐上限） | Nano Banana 3 · 1K | Nano Banana 2 / Lite | Nano Banana Pro (12/22 退役) | 2K 放大 | 4K 放大 |
+  |---|---:|---:|---:|---:|---:|
+  | Ultra | 560 / 600 | 960 / 1000 | 480 / 500 | 460 / 500 | 100 / 200 |
+  | Pro | 140 / 150 | 960 / 1000 | 不支持 | 460 / 500 | 不支持 |
+  | Free | 18 / 20 | 380 / 400 | 不支持 | 180 / 200 | 不支持 |
+
+- **V2.1 护栏参数、按账号安全同步与报告 v4**：共享热会话 Daemon 页签寿命日常 `24 次 / 55 分钟`（空闲 `10 分钟` 重装），恢复期收紧至 `12 次 / 45 分钟`；恢复期 Chrome 冷启上限为 `1 次 / 15 分钟`、窗口内新增 `2 次`（滚动 24h 沿用配置值默认 `8`）。日常刷新零网络请求；手动点击同步通过 `POST /api/flow/sync-credits` 指定 `profile` 调用 `gflow credits user --profile <name> --json`，代理仅在该查询子进程生效，严格模式拒绝缺代理账号，静默期硬拦同步；`v2` 积分缓存按账号保留余额与同步时间并兼容 `v1` 快照。报告版本升级至 `v4`（兼容旧顶层默认号字段，新增 `accounts` / `credit_pools` / `image_pools` / `summary`），并支持联动工作区可选的 `flow_run_state.json`、`flow_project_index.json` 与 `flow_image_state.json`。
 
 ## 环境要求
 
@@ -96,7 +103,7 @@ quota-cockpit/
 │   ├── lib/                     # Node 后端模块（settings / runner / ls_client / reports / pools_*）
 │   ├── web/                     # 前端静态资源（index.html / styles.css / js/*.js 经典 IIFE 模块化脚本）
 │   ├── image_quota/             # 生图配额 Python 子包（constants / scanner / schedules / calibration / report）
-│   ├── flow_quota/              # Flow 配额 Python 子包（constants / readers / sync / report）
+│   ├── flow_quota/              # Flow 配额 Python 子包（accounts / constants / readers / sync / report）
 │   └── context_parser/          # 上下文解析 Python 子包（protobuf / collector / renderer / models）
 └── tests/
     ├── test_pools.mjs           # Node.js 双池与周回血单元测试

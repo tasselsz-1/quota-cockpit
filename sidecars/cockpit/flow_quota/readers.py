@@ -13,6 +13,10 @@ from typing import Any
 
 from .constants import (
     CREDITS_HISTORY_MAX,
+    DAEMON_IDLE_TIMEOUT_SEC,
+    DAEMON_PAGE_IDLE_RECYCLE_SEC,
+    DAEMON_PAGE_MAX_AGE_SEC,
+    DAEMON_PAGE_MAX_MINTS,
     DAY_SEC,
     DEFAULT_PROJECT_ROTATE_SEGMENTS,
     DEFAULT_PROJECT_ROTATE_TILES,
@@ -40,7 +44,7 @@ def read_default_profile_from_config(gflow_dir: Path) -> str:
         return ""
 
 
-def inspect_profile_locks(gflow_dir: Path, now: float) -> tuple[bool, str]:
+def inspect_profile_locks(gflow_dir: Path, now: float, target_profile: str = "") -> tuple[bool, str]:
     """Detect whether another gflow process currently holds a live profile lock."""
     locks_dir = gflow_dir / "locks"
     if not locks_dir.is_dir():
@@ -51,17 +55,20 @@ def inspect_profile_locks(gflow_dir: Path, now: float) -> tuple[bool, str]:
             if not raw:
                 continue
             pid = 0
-            detail = lock_file.stem
+            prof = lock_file.stem.removeprefix("profile_")
+            detail = prof
             if raw.startswith("{"):
                 data = json.loads(raw)
                 pid = safe_int(data.get("pid"), 0)
                 cmd = str(data.get("command") or data.get("purpose") or "").strip()
-                prof = str(data.get("profile") or lock_file.stem).strip()
+                prof = str(data.get("profile") or prof).strip()
                 detail = f"{prof} ({cmd})" if cmd else prof
             else:
                 m = re.search(r"\b(\d{2,7})\b", raw)
                 if m:
                     pid = safe_int(m.group(1), 0)
+            if target_profile and prof != target_profile:
+                continue
             if pid > 0 and pid != os.getpid() and is_pid_alive(pid):
                 return True, f"PID {pid} 正在占用 {detail}"
             # Fallback if lock has no parseable PID: only treat very fresh (<30s) locks as active.
@@ -115,14 +122,129 @@ def inspect_single_flight_lock(lock_path: Path, now: float) -> dict[str, Any]:
     return res
 
 
+def _parse_ts_list(raw_list: Any) -> list[float]:
+    if not isinstance(raw_list, list):
+        return []
+    out: list[float] = []
+    for item in raw_list:
+        ts = safe_float(item, 0.0) or parse_iso_ts(item)
+        if ts > 0:
+            out.append(ts)
+    return sorted(out)
+
+
+def inspect_shared_daemons(
+    ledger_path: Path,
+    now: float,
+    default_page_max_mints: int = DAEMON_PAGE_MAX_MINTS,
+    default_page_max_age_sec: float = DAEMON_PAGE_MAX_AGE_SEC,
+    target_profile: str = "",
+) -> dict[str, Any]:
+    """Read-only inspection of ~/.gemini/gflow_video_daemon_*.json shared warm daemon states."""
+    base_dir = Path(ledger_path).parent
+    daemons: list[dict[str, Any]] = []
+    if base_dir.is_dir():
+        files = set(base_dir.glob("gflow_video_daemon_*.json"))
+        files.update(base_dir.glob("gflow_traffic_ledger_*_daemon_*.json"))
+        for state_file in sorted(files):
+            try:
+                raw = json.loads(state_file.read_text(encoding="utf-8", errors="replace"))
+                if not isinstance(raw, dict):
+                    continue
+                pid = safe_int(raw.get("pid"), 0)
+                alive = bool(pid > 0 and pid != os.getpid() and is_pid_alive(pid))
+                prof_suffix = state_file.stem.split("_daemon_", 1)[-1]
+                profile = str(raw.get("profile") or prof_suffix or "default").strip()
+                if target_profile and profile != target_profile:
+                    continue
+                started_ts = (
+                    safe_float(raw.get("started_ts"), 0.0)
+                    or parse_iso_ts(raw.get("started_at"))
+                    or parse_iso_ts(raw.get("created_at"))
+                    or state_file.stat().st_mtime
+                )
+                last_used_ts = (
+                    safe_float(raw.get("last_used_ts"), 0.0)
+                    or parse_iso_ts(raw.get("last_used_at"))
+                    or parse_iso_ts(raw.get("updated_at"))
+                    or started_ts
+                )
+                page_started_ts = (
+                    safe_float(raw.get("page_started_ts"), 0.0)
+                    or parse_iso_ts(raw.get("page_started_at"))
+                    or parse_iso_ts(raw.get("page_created_at"))
+                    or started_ts
+                )
+                raw_page_age = raw.get("page_age_sec")
+                page_age_sec = (
+                    max(0, int(round(safe_float(raw_page_age, 0.0))))
+                    if raw_page_age is not None
+                    else (max(0, int(round(now - page_started_ts))) if alive and page_started_ts > 0 else 0)
+                )
+                page_mints_raw = raw.get("page_mints")
+                if page_mints_raw is None:
+                    page_mints_raw = raw.get("page_use_count")
+                if page_mints_raw is None:
+                    page_mints_raw = raw.get("mints")
+                page_mints = max(0, safe_int(page_mints_raw, 0)) if page_mints_raw is not None else None
+                page_max_mints = max(1, safe_int(raw.get("page_max_mints"), default_page_max_mints))
+                page_max_age_sec = max(60.0, safe_float(raw.get("page_max_age_sec"), default_page_max_age_sec))
+                idle_timeout_sec = max(60.0, safe_float(raw.get("idle_timeout_sec"), DAEMON_IDLE_TIMEOUT_SEC))
+                idle_sec = max(0, int(round(now - last_used_ts))) if alive and last_used_ts > 0 else 0
+                caps = raw.get("capabilities")
+                capabilities = [str(c) for c in caps if isinstance(c, str)] if isinstance(caps, list) else []
+                daemons.append({
+                    "profile": profile,
+                    "alive": alive,
+                    "pid": pid,
+                    "host": str(raw.get("host") or ""),
+                    "port": safe_int(raw.get("port"), 0),
+                    "browser_engine": str(raw.get("browser_engine") or ""),
+                    "visibility": str(raw.get("visibility") or ""),
+                    "transport": str(raw.get("transport") or ""),
+                    "chrome_channel": str(raw.get("chrome_channel") or ""),
+                    "gflow_version": str(raw.get("gflow_version") or ""),
+                    "chrome_launch_id": str(raw.get("chrome_launch_id") or ""),
+                    "started_ts": round(started_ts) if started_ts > 0 else 0,
+                    "last_used_ts": round(last_used_ts) if last_used_ts > 0 else 0,
+                    "idle_sec": idle_sec,
+                    "page_idle_recycle_sec": int(DAEMON_PAGE_IDLE_RECYCLE_SEC),
+                    "page_recycle_due": bool(alive and (idle_sec >= DAEMON_PAGE_IDLE_RECYCLE_SEC or
+                                              page_age_sec >= default_page_max_age_sec or
+                                              (page_mints or 0) >= default_page_max_mints)),
+                    "idle_timeout_sec": round(idle_timeout_sec),
+                    "page_mints": page_mints,
+                    "page_max_mints": page_max_mints,
+                    "page_age_sec": page_age_sec,
+                    "page_max_age_sec": round(page_max_age_sec),
+                    "capabilities": capabilities,
+                    "state_file": str(state_file),
+                })
+            except Exception:
+                continue
+    daemons.sort(key=lambda d: (not d["alive"], -(d["last_used_ts"] or 0), d["profile"]))
+    alive_list = [d for d in daemons if d["alive"]]
+    return {
+        "alive": bool(alive_list),
+        "count": len(alive_list),
+        "active": alive_list[0] if alive_list else None,
+        "daemons": daemons[:6],
+    }
+
+
 def read_ledger(ledger_path: Path) -> dict[str, Any]:
     empty = {
         "present": False,
         "version": 1,
         "breaker": {},
+        "upload_breaker": {},
         "model_breakers": {},
         "last_waf_ts": 0.0,
+        "last_waf_cooldown_until_ts": 0.0,
         "last_heat_rest_ts": 0.0,
+        "waf_timestamps": [],
+        "rate_limit_timestamps": [],
+        "upload_rate_limit_timestamps": [],
         "events": [],
         "updated_at": "",
     }
@@ -134,14 +256,20 @@ def read_ledger(ledger_path: Path) -> dict[str, Any]:
             return {**empty, "present": True, "parse_error": "invalid_root"}
         events = raw.get("events") if isinstance(raw.get("events"), list) else []
         breaker = raw.get("breaker") if isinstance(raw.get("breaker"), dict) else {}
+        upload_breaker = raw.get("upload_breaker") if isinstance(raw.get("upload_breaker"), dict) else {}
         model_breakers = raw.get("model_breakers") if isinstance(raw.get("model_breakers"), dict) else {}
         return {
             "present": True,
             "version": safe_int(raw.get("version"), 1),
             "breaker": breaker,
+            "upload_breaker": upload_breaker,
             "model_breakers": model_breakers,
             "last_waf_ts": safe_float(raw.get("last_waf_ts"), 0.0),
+            "last_waf_cooldown_until_ts": safe_float(raw.get("last_waf_cooldown_until_ts"), 0.0),
             "last_heat_rest_ts": safe_float(raw.get("last_heat_rest_ts"), 0.0),
+            "waf_timestamps": _parse_ts_list(raw.get("waf_timestamps")),
+            "rate_limit_timestamps": _parse_ts_list(raw.get("rate_limit_timestamps")),
+            "upload_rate_limit_timestamps": _parse_ts_list(raw.get("upload_rate_limit_timestamps")),
             "events": [e for e in events if isinstance(e, dict)],
             "updated_at": str(raw.get("updated_at") or ""),
         }
@@ -167,7 +295,9 @@ def read_credits_cache(cache_path: Path) -> dict[str, Any]:
             "synced_at": synced_at,
             "total_credits": total_credits if total_credits >= 0 else None,
             "default_profile": str(raw.get("default_profile") or ""),
-            "profiles": [p for p in profiles if isinstance(p, dict)],
+            "profiles": [{**p, "synced_at": safe_float(p.get("synced_at"), synced_at)}
+                         for p in profiles if isinstance(p, dict)],
+            "profile_errors": raw.get("profile_errors") if isinstance(raw.get("profile_errors"), dict) else {},
             "last_error": str(raw.get("last_error") or ""),
             "last_error_at": safe_float(raw.get("last_error_at"), 0.0),
             "history": [h for h in history if isinstance(h, dict)][-CREDITS_HISTORY_MAX:],
@@ -195,6 +325,7 @@ def read_gflow_db(gflow_dir: Path, now: float) -> dict[str, Any]:
         "path": str(db_path),
         "profiles": [],
         "operations": [],
+        "operation_profiles": [],
         "error": "",
     }
     if not db_path.is_file():
@@ -231,6 +362,10 @@ def read_gflow_db(gflow_dir: Path, now: float) -> dict[str, Any]:
                     })
         if "operations" in tables:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(operations)").fetchall()}
+            if "profile_name" in cols:
+                result["operation_profiles"] = [r[0] for r in conn.execute(
+                    "SELECT DISTINCT profile_name FROM operations WHERE profile_name IS NOT NULL ORDER BY profile_name"
+                ) if r[0]]
             want = [
                 "id", "profile_name", "command", "mode", "model",
                 "aspect_ratio", "status", "started_at", "completed_at",
@@ -242,7 +377,7 @@ def read_gflow_db(gflow_dir: Path, now: float) -> dict[str, Any]:
                 order_col = "started_at" if "started_at" in cols else "rowid"
                 where = f"WHERE started_at >= ?" if "started_at" in cols else ""
                 params = (cutoff_iso,) if where else ()
-                sql = f"SELECT {', '.join(sel)} FROM operations {where} ORDER BY {order_col} DESC LIMIT 2000"
+                sql = f"SELECT {', '.join(sel)} FROM operations {where} ORDER BY {order_col} DESC"
                 for r in conn.execute(sql, params).fetchall():
                     d = dict(r)
                     ts = parse_iso_ts(d.get("started_at")) or parse_iso_ts(d.get("completed_at"))
@@ -292,7 +427,8 @@ def _read_video_project_rotation(ep_dir: Path) -> dict[str, Any] | None:
             return None
         projects = raw.get("projects") if isinstance(raw.get("projects"), dict) else {}
         active_pid = str(raw.get("active_project_id") or "").strip()
-        rotate_limit = max(1, safe_int(raw.get("rotate_every_segments"), DEFAULT_PROJECT_ROTATE_SEGMENTS))
+        rotate_raw = raw.get("rotate_every_segments")
+        rotate_limit = max(0, safe_int(rotate_raw, DEFAULT_PROJECT_ROTATE_SEGMENTS)) if rotate_raw is not None else DEFAULT_PROJECT_ROTATE_SEGMENTS
         active_entry = projects.get(active_pid) if active_pid else None
         if not isinstance(active_entry, dict) and projects:
             active_entry = next(
@@ -407,6 +543,12 @@ def scan_workspace_flow_runs(workspace: str, max_depth: int = 5) -> list[dict[st
                         used_tiles = inferred_tiles
                     hist = raw.get("flow_project_history") if isinstance(raw.get("flow_project_history"), list) else []
                     proj_cnt = len(hist) + (1 if cur_pid else 0)
+                    raw_rot_limit = raw.get("project_rotate_tiles")
+                    rot_tiles_limit = (
+                        max(0, safe_int(raw_rot_limit, DEFAULT_PROJECT_ROTATE_TILES))
+                        if raw_rot_limit is not None
+                        else DEFAULT_PROJECT_ROTATE_TILES
+                    )
                     rel = str(img_state_file.relative_to(root)).replace("\\", "/")
                     found.append({
                         "kind": "image",
@@ -418,7 +560,7 @@ def scan_workspace_flow_runs(workspace: str, max_depth: int = 5) -> list[dict[st
                         "credits_used": 0.0,
                         "project_rotation": {
                             "used": used_tiles,
-                            "limit": DEFAULT_PROJECT_ROTATE_TILES,
+                            "limit": rot_tiles_limit,
                             "unit": "tiles",
                             "project_count": proj_cnt,
                         },

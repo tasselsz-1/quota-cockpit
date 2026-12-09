@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { createReportsService } from '../sidecars/cockpit/lib/reports.mjs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -101,12 +104,23 @@ test('normalizeSettings incremental merge preserves flow settings when saving im
   assert.equal(afterImageSave.flowMaxRecaptcha10m, DEFAULT_SETTINGS.flowMaxRecaptcha10m);
   assert.equal(afterImageSave.flowMaxPerHour, DEFAULT_SETTINGS.flowMaxPerHour);
   assert.equal(afterImageSave.flowMaxPerDay, DEFAULT_SETTINGS.flowMaxPerDay);
+  assert.equal(afterImageSave.flowImageMaxPerHour, DEFAULT_SETTINGS.flowImageMaxPerHour);
   assert.equal(afterImageSave.flowMaxDailyCredits, DEFAULT_SETTINGS.flowMaxDailyCredits);
   assert.equal(afterImageSave.flowMinCredits, DEFAULT_SETTINGS.flowMinCredits);
   assert.equal(afterImageSave.flowMinGapSec, DEFAULT_SETTINGS.flowMinGapSec);
+  assert.equal(afterImageSave.flowTier, DEFAULT_SETTINGS.flowTier);
 
   const afterFlowSave = normalizeSettings(
-    { flowMaxRecaptcha10m: 6, flowMaxPerHour: 0, flowMaxPerDay: 30, flowMaxDailyCredits: 500, flowMinCredits: 150, flowMinGapSec: 45 },
+    {
+      flowMaxRecaptcha10m: 6,
+      flowMaxPerHour: 10,
+      flowMaxPerDay: 50,
+      flowImageMaxPerHour: 18,
+      flowMaxDailyCredits: 500,
+      flowMinCredits: 150,
+      flowMinGapSec: 45,
+      flowTier: 'free',
+    },
     afterImageSave,
   );
   assert.equal(afterFlowSave.softCap, 42);
@@ -114,15 +128,17 @@ test('normalizeSettings incremental merge preserves flow settings when saving im
   assert.equal(afterFlowSave.countMode, 'ok_only');
   assert.equal(afterFlowSave.anchorMode, 'manual');
   assert.equal(afterFlowSave.flowMaxRecaptcha10m, 6);
-  assert.equal(afterFlowSave.flowMaxPerHour, 0);
-  assert.equal(afterFlowSave.flowMaxPerDay, 30);
+  assert.equal(afterFlowSave.flowMaxPerHour, 10);
+  assert.equal(afterFlowSave.flowMaxPerDay, 50);
+  assert.equal(afterFlowSave.flowImageMaxPerHour, 18);
   assert.equal(afterFlowSave.flowMaxDailyCredits, 500);
   assert.equal(afterFlowSave.flowMinCredits, 150);
   assert.equal(afterFlowSave.flowMinGapSec, 45);
+  assert.equal(afterFlowSave.flowTier, 'free');
 });
 
-test('migrateLegacyFlowDefaults upgrades exact v1 defaults while preserving custom user settings', () => {
-  const legacyExact = {
+test('migrateLegacyFlowDefaults upgrades exact v1 and v2 defaults while preserving custom user settings', () => {
+  const legacyV1 = {
     softCap: 54,
     hardCap: 60,
     flowMaxPerHour: 6,
@@ -131,35 +147,56 @@ test('migrateLegacyFlowDefaults upgrades exact v1 defaults while preserving cust
     flowMinCredits: 100,
     flowMinGapSec: 35,
   };
-  const upgraded = normalizeSettings(migrateLegacyFlowDefaults(legacyExact), DEFAULT_SETTINGS);
-  assert.equal(upgraded.flowPolicyVersion, FLOW_POLICY_VERSION);
-  assert.equal(upgraded.flowMaxRecaptcha10m, 8);
-  assert.equal(upgraded.flowMaxPerHour, 0);
-  assert.equal(upgraded.flowMaxPerDay, 36);
-  assert.equal(upgraded.flowMaxDailyCredits, 600);
+  const upgradedV1 = normalizeSettings(migrateLegacyFlowDefaults(legacyV1), DEFAULT_SETTINGS);
+  assert.equal(upgradedV1.flowPolicyVersion, FLOW_POLICY_VERSION);
+  assert.equal(upgradedV1.flowMaxRecaptcha10m, 8);
+  assert.equal(upgradedV1.flowMaxPerHour, 12);
+  assert.equal(upgradedV1.flowMaxPerDay, 60);
+  assert.equal(upgradedV1.flowImageMaxPerHour, 24);
+  assert.equal(upgradedV1.flowMaxDailyCredits, 600);
+  assert.equal(upgradedV1.flowTier, 'paid');
+
+  const legacyV2 = {
+    flowPolicyVersion: 2,
+    flowMaxRecaptcha10m: 8,
+    flowMaxPerHour: 0,
+    flowMaxPerDay: 36,
+    flowMaxDailyCredits: 600,
+    flowMinCredits: 100,
+    flowMinGapSec: 35,
+  };
+  const upgradedV2 = normalizeSettings(migrateLegacyFlowDefaults(legacyV2), DEFAULT_SETTINGS);
+  assert.equal(upgradedV2.flowPolicyVersion, FLOW_POLICY_VERSION);
+  assert.equal(upgradedV2.flowMaxPerHour, 12);
+  assert.equal(upgradedV2.flowMaxPerDay, 60);
+  assert.equal(upgradedV2.flowImageMaxPerHour, 24);
+  assert.equal(upgradedV2.flowTier, 'paid');
 
   const legacyCustom = {
+    flowPolicyVersion: 2,
     flowMaxPerHour: 10,
-    flowMaxPerDay: 20,
+    flowMaxPerDay: 45,
     flowMaxDailyCredits: 400,
   };
   const keptCustom = normalizeSettings(migrateLegacyFlowDefaults(legacyCustom), DEFAULT_SETTINGS);
   assert.equal(keptCustom.flowMaxPerHour, 10);
-  assert.equal(keptCustom.flowMaxPerDay, 20);
+  assert.equal(keptCustom.flowMaxPerDay, 45);
   assert.equal(keptCustom.flowMaxDailyCredits, 400);
+  assert.equal(keptCustom.flowImageMaxPerHour, 24);
 
-  const alreadyV2 = {
+  const alreadyCurrent = {
     flowPolicyVersion: FLOW_POLICY_VERSION,
     flowMaxRecaptcha10m: 6,
-    flowMaxPerHour: 6,
-    flowMaxPerDay: 20,
-    flowMaxDailyCredits: 400,
+    flowMaxPerHour: 0,
+    flowMaxPerDay: 36,
+    flowMaxDailyCredits: 600,
+    flowTier: 'free',
   };
-  const keptV2 = normalizeSettings(migrateLegacyFlowDefaults(alreadyV2), DEFAULT_SETTINGS);
-  assert.equal(keptV2.flowMaxRecaptcha10m, 6);
-  assert.equal(keptV2.flowMaxPerHour, 6);
-  assert.equal(keptV2.flowMaxPerDay, 20);
-  assert.equal(keptV2.flowMaxDailyCredits, 400);
+  const keptCurrent = normalizeSettings(migrateLegacyFlowDefaults(alreadyCurrent), DEFAULT_SETTINGS);
+  assert.equal(keptCurrent.flowMaxRecaptcha10m, 6);
+  assert.equal(keptCurrent.flowMaxPerHour, 0);
+  assert.equal(keptCurrent.flowMaxPerDay, 36);
+  assert.equal(keptCurrent.flowTier, 'free');
 });
 
 test('clampInt clamps within bounds, rounds numbers, and falls back on non-finite input', () => {
@@ -175,4 +212,49 @@ test('workspacePath decodes Windows file:/// URIs cleanly', () => {
   assert.equal(workspacePath('file:///C%3A/Users/demo'), 'C:/Users/demo');
   assert.equal(workspacePath('e:/plain/path'), 'e:/plain/path');
   assert.equal(workspacePath(''), '');
+});
+
+test('v4 account metadata keeps valid overrides and v3 custom thresholds', () => {
+  const raw = JSON.parse('{"sample":{"tier":"pro","label":"  Peer  ","familyGroup":"  Group  ","shareCredits":false,"shareImagePools":true,"proxy":"private"},"__proto__":{"tier":"free"},"bad/path":{}}');
+  const s = normalizeSettings(migrateLegacyFlowDefaults({
+    flowPolicyVersion: 3, flowMaxPerHour: 0, flowMaxPerDay: 36, flowMaxDailyCredits: 600, flowAccountMeta: raw,
+  }));
+  assert.equal(s.flowPolicyVersion, 4);
+  assert.equal(s.flowMaxPerHour, 0);
+  assert.deepEqual(s.flowAccountMeta, { sample: { tier: 'pro', label: 'Peer', familyGroup: 'Group', shareCredits: false, shareImagePools: true } });
+  assert.deepEqual(normalizeSettings({ softCap: 40 }, s).flowAccountMeta, s.flowAccountMeta);
+  assert.deepEqual(normalizeSettings({ flowAccountMeta: {} }, s).flowAccountMeta, {});
+});
+
+test('Flow report cache includes metadata and sync requests coalesce per named profile', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'flow-route-'));
+  try {
+    const settings = { ...DEFAULT_SETTINGS, flowAccountMeta: { first: { tier: 'pro' } } };
+    const calls = [];
+    const service = createReportsService({
+      imageCachePath: path.join(dir, 'image'), flowCreditsCachePath: path.join(dir, 'cache'),
+      flowScript: 'flow_report.py', flowLedgerPath: path.join(dir, 'ledger'), flowTtlMs: 60000,
+      getSettings: () => settings, findPython: async () => ({ cmd: 'python', pre: ['-B'] }),
+      runCommand: async (_, args) => {
+        calls.push(args);
+        await new Promise((resolve) => setImmediate(resolve));
+        return JSON.stringify({ profile: args.includes('--sync-profile') ? args[args.indexOf('--sync-profile') + 1] : '' });
+      },
+    });
+    await service.getFlowQuotaReport('');
+    await service.getFlowQuotaReport('');
+    assert.equal(calls.length, 1);
+    assert.deepEqual(JSON.parse(calls[0][calls[0].indexOf('--account-meta-json') + 1]), settings.flowAccountMeta);
+    settings.flowAccountMeta.first.tier = 'free';
+    await service.getFlowQuotaReport('');
+    assert.equal(calls.length, 2);
+    const values = await Promise.all(['first', 'second', 'first'].map((profile) => service.syncFlowCredits('', { profile })));
+    assert.deepEqual(values.map((v) => v.profile), ['first', 'second', 'first']);
+    assert.equal(calls.length, 4);
+    await service.syncFlowCredits('', true);
+    assert.ok(calls.at(-1).includes('--force-sync'));
+    assert.ok(!calls.at(-1).includes('--sync-profile'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
