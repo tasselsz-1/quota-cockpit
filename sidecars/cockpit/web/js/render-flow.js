@@ -101,8 +101,8 @@
 
     const modeBadges = [
       dm.alive ? `<span class="pill ok" title="共享热 Chrome Daemon 在线 (PID ${dm.active?.pid || 0})">热Daemon</span>` : '',
-      rl.recent_waf_recovery ? `<span class="pill warn" title="60m WAF 恢复期（至 ${esc(fmtHM(rl.waf_recovery_until_ts))}）：10m≤6、视频6/h·24/日、生图15/h、冷启1/15m·恢复期新增≤2 · 24h≤8">60m恢复 ≤6</span>` : '',
-      rl.in_waf_probe_phase ? `<span class="pill warn" title="60m 恢复期两阶段随机探针中（间隔 3–5 分钟）">探针 ${rl.post_waf_ok_count || 0}/${rl.waf_probe_required_ok || 2}</span>` : '',
+      rl.recent_waf_recovery ? `<span class="pill warn" title="WAF 双达标恢复期（${esc(rl.waf_recovery_modality || 'video')}：≥${Math.round((rl.waf_recovery_required_sec || 3600)/60)}m 且 ≥${rl.waf_recovery_required_ok || 8} 条，当前 ${rl.post_waf_ok_count || 0}/${rl.waf_recovery_required_ok || 8}）：10m≤6、视频6/h·24/日、生图15/h、冷启1/15m·恢复期新增≤2 · 24h≤8">恢复降档 ≤6</span>` : '',
+      rl.in_waf_probe_phase ? `<span class="pill warn" title="恢复期两阶段随机探针中（间隔 3–5 分钟，首条成功后启动恢复计时）">探针 ${rl.post_waf_ok_count || 0}/${rl.waf_probe_required_ok || 2}</span>` : '',
       rl.peak_slowdown_active ? '<span class="pill warn" title="无订阅免费号高峰时段 (22:00–01:00 CST)，10m WAF 压回 ≤6">免费高峰≤6</span>' : '',
     ].filter(Boolean).join('');
 
@@ -118,8 +118,11 @@
       || Number(iq.active_model_breaker_count || 0) > 0;
     const hasChromeActivity = Number(cl.used_15m || 0) > 0 || Number(cl.used_day || 0) > 0;
 
+    const silenceLabel = (br.waf_escalation_tier || 0) >= 3
+      ? 'Tier 3 · 24h 粘滞风控静默（须人工排障）'
+      : ((br.waf_escalation_tier || 0) === 2 ? 'Tier 2 · 3h 无线电静默' : 'Tier 1 · 45–60m 冷静静默');
     const breakerHtml = br.radio_silence
-      ? `<div class="callout bad" style="margin-top:6px"><strong>24h 二撞 403 · 3h 无线电静默</strong>：剩余 ${cdSpan(br.until_ts, '已解封')}（严禁任何探活与同步积分）</div>`
+      ? `<div class="callout bad" style="margin-top:6px"><strong>${silenceLabel}</strong>：剩余 ${cdSpan(br.until_ts, '已解封')}（严禁任何探活与同步积分）</div>`
       : (br.open
         ? `<div class="callout bad" style="margin-top:6px">${br.requires_manual_reset
           ? `人工熔断锁定：${esc(br.reason || '需人工验证并执行 reset-breaker')}`
@@ -136,7 +139,8 @@
       ? `<div class="callout warn" style="margin-top:6px">单池隔离：${activeModelBreakers.map((mb) => `${esc(mb.label)}（至 ${fmtHM(mb.until_ts)}）`).join('、')}</div>`
       : '';
 
-    const barTip = `防风控水位取 10m WAF(${wafPct}%)${hourEnabled ? ` / 1h视频(${rl.hour_pct}%)` : ''}${imgHourEnabled ? ` / 1h生图(${rl.image_hour_pct}%)` : ''} / 24h视频(${rl.day_pct}%) / 24h积分(${rl.day_credits_pct}%) 最高值`;
+    const dayCreditsEnabled = Number(rl.day_credits_limit || 0) > 0;
+    const barTip = `防风控水位取 10m WAF(${wafPct}%)${hourEnabled ? ` / 1h视频(${rl.hour_pct}%)` : ''}${imgHourEnabled ? ` / 1h生图(${rl.image_hour_pct}%)` : ''} / 24h视频(${rl.day_pct}%)${dayCreditsEnabled ? ` / 24h积分(${rl.day_credits_pct}%)` : ''} 最高值`;
     const wafChipTip = `视频 ${rl.waf_video_tokens || 0} + 生图/放大 ${rl.waf_image_tokens || 0} tok（配置上限 ${rl.waf_configured_limit || wafCap}，当前有效上限 ${wafCap}）`;
 
     return `<section class="card">
@@ -160,7 +164,7 @@
         ${hourEnabled ? `<span class="chip num">1h视频 <strong>${rl.hour_used}/${rl.hour_limit}次</strong></span>` : ''}
         ${imgHourEnabled && hasImgActivity ? `<span class="chip num">1h生图 <strong>${rl.image_hour_used}/${rl.image_hour_limit}次</strong></span>` : ''}
         <span class="chip num">24h视频 <strong>${rl.day_used}/${rl.day_limit}次</strong></span>
-        <span class="chip num">24h积分 <strong>${fmtCredits(rl.day_credits_used)}/${fmtCredits(rl.day_credits_limit)}</strong></span>
+        <span class="chip num">24h积分 <strong>${dayCreditsEnabled ? `${fmtCredits(rl.day_credits_used)}/${fmtCredits(rl.day_credits_limit)}` : `已用 ${fmtCredits(rl.day_credits_used)}`}</strong></span>
         ${hasChromeActivity ? `<span class="chip num ${cl.blocked ? 'bad' : ''}" title="Chrome 冷启硬闸门（复用热 Daemon 消耗 0 次）">冷启 <strong>${cl.used_15m}/${cl.limit_15m}</strong>(15m) · <strong>${cl.used_day}/${cl.limit_day}</strong>(日)</span>` : ''}
         ${hasImgActivity && n3Pool && n3Pool.used > 0 ? `<span class="chip num" title="本地安全余量 ${n3Pool.safe_cap ?? n3Pool.cap} / 官方池 ${n3Pool.official_cap ?? n3Pool.cap}">NB3图 <strong>${n3Pool.used}/${n3Pool.cap}</strong></span>` : ''}
         ${hasImgActivity && proPool && proPool.used > 0 ? `<span class="chip num" title="本地安全余量 ${proPool.safe_cap ?? proPool.cap} / 官方池 ${proPool.official_cap ?? proPool.cap}">Pro图 <strong>${proPool.used}/${proPool.cap}</strong></span>` : ''}
@@ -331,8 +335,11 @@
         </details>`
       : '';
 
+    const recMin = Math.round((rl.waf_recovery_required_sec || 3600) / 60);
+    const recNeed = rl.waf_recovery_required_ok || (rl.waf_recovery_modality === 'image' ? 15 : 8);
+    const recStarted = Number(rl.waf_recovery_started_ts || 0) > 0;
     const recoveryBanner = !br.open && rl.recent_waf_recovery
-      ? `<div class="callout warn" style="margin-top:6px"><strong>60 分钟 WAF 恢复期降档中</strong>：剩余 ${cdSpan(rl.waf_recovery_until_ts, '已回归日常')}（10m ≤6 · 视频 6/h·24/日 · 生图 15/h · 冷启 1/15m·恢复期新增≤2 · 24h≤8 · 跨模态 30m）${rl.in_waf_probe_phase ? `<br><strong>两阶段随机探针</strong>：已完成 ${rl.post_waf_ok_count || 0}/${rl.waf_probe_required_ok || 2}，前两条须间隔 3–5 分钟。` : ''}</div>`
+      ? `<div class="callout warn" style="margin-top:6px"><strong>WAF 双达标恢复期降档中</strong>（${rl.waf_recovery_modality === 'image' ? '图片' : '视频'}毕业条件：首条成功起稳跑 ≥${recMin}m 且连过 ≥${recNeed} 条，当前 ${rl.post_waf_ok_count || 0}/${recNeed}，${recStarted ? `时长剩余 ${cdSpan(rl.waf_recovery_until_ts, '已达标')}` : '待首条探针成功后起算'}）：10m ≤6 · 视频 6/h·24/日 · 生图 15/h · 冷启 1/15m·恢复期新增≤2 · 24h≤8 · 跨模态 30m${rl.in_waf_probe_phase ? `<br><strong>两阶段随机探针</strong>：已完成 ${rl.post_waf_ok_count || 0}/${rl.waf_probe_required_ok || 2}，前两条须间隔 3–5 分钟。` : ''}</div>`
       : '';
 
     parts.push(`<section class="card">
@@ -353,7 +360,7 @@
       ${state.flowToast ? `<div class="toast ${state.flowToast.err ? 'err' : ''}" style="margin-top:5px">${esc(state.flowToast.msg)}</div>` : ''}
       ${cr.last_error && !state.flowToast ? `<div class="callout warn" style="margin-top:6px">上次同步提示（${fmtHM(cr.last_error_at)}）：${esc(cr.last_error)}</div>` : ''}
       ${cr.profile_busy ? `<div class="callout warn" style="margin-top:6px">检测到活跃 Profile / 单飞锁：${esc(cr.busy_detail)}（并发死锁=1，同步会自动避让）。</div>` : ''}
-      ${br.radio_silence ? `<div class="callout bad" style="margin-top:6px"><strong>24h 内二撞 403 · 3 小时无线电静默</strong>：剩余 ${cdSpan(br.until_ts, '已解封')}（近 24h 撞车 ${br.waf_hits_24h || 2} 次）<br><span class="dim">静默期间严禁任何 gflow 联网探活、同步积分或启动 Daemon，静置满期后在真 Chrome 人工轻操作再走两阶探针。</span></div>` : (br.open ? `<div class="callout bad" style="margin-top:6px"><strong>${br.requires_manual_reset ? '人工熔断已锁定' : '限流熔断冷却中'}</strong>：${esc(br.reason || '已阻断自动生成')}${br.requires_manual_reset ? '<br><span class="dim">请先销毁被拒页签并在真 Chrome 核验账号，确认正常后执行 reset-breaker 解锁。</span>' : `（剩余 ${cdSpan(br.until_ts, '已解封')} · 解锁后自动进 60m 恢复期）`}</div>` : '')}
+      ${br.radio_silence ? `<div class="callout bad" style="margin-top:6px"><strong>${(br.waf_escalation_tier || 0) >= 3 ? 'Tier 3 粘滞 403 · 24 小时无线电静默（强制人工排障）' : ((br.waf_escalation_tier || 0) === 2 ? 'Tier 2 未毕业再撞 403 · 3 小时无线电静默' : 'Tier 1 · 45–60m WAF 冷静静默')}</strong>：剩余 ${cdSpan(br.until_ts, '已解封')}（近 24h 撞车 ${br.waf_hits_24h || 1} 次）<br><span class="dim">${(br.waf_escalation_tier || 0) >= 3 ? '静默期严禁联网；必须人工清理 flow.google.com/labs.google 站点数据、核查固定住宅 IP 并在真 Chrome 人工浏览养分后再复位。' : '静默期间严禁任何 gflow 联网探活、同步积分或启动 Daemon，静置满期后在真 Chrome 人工轻操作再走两阶探针。'}</span></div>` : (br.open ? `<div class="callout bad" style="margin-top:6px"><strong>${br.requires_manual_reset ? '人工熔断已锁定' : '限流熔断冷却中'}</strong>：${esc(br.reason || '已阻断自动生成')}${br.requires_manual_reset ? '<br><span class="dim">请先销毁被拒页签并在真 Chrome 核验账号，确认正常后执行 reset-breaker 解锁。</span>' : `（剩余 ${cdSpan(br.until_ts, '已解封')} · 解锁后进双达标恢复期）`}</div>` : '')}
       ${ubr.open ? `<div class="callout warn" style="margin-top:6px"><strong>POST /assets 上传通道 429 独立锁定（60m）</strong>：剩余 ${cdSpan(ubr.until_ts, '已解封')}（${esc(ubr.reason || '上传通道粘滞限流')}）<br><span class="dim">仅锁本地文件上传，纯文生或已传资产/@Name 复用不受连坐。</span></div>` : ''}
       ${recoveryBanner}
       ${profilesHtml ? `<div class="chips">${profilesHtml}</div>` : ''}
@@ -440,10 +447,11 @@
     const allModalChip = `<span class="chip num" title="全模态 1h ${rl.all_modal_hour_count || 0} 次 / 24h ${rl.all_modal_day_count || 0} 次（消除跨模态热度黑箱）">全模态24h <strong>${rl.all_modal_day_count || 0}次</strong> (视${rl.video_day_count || 0}+图${rl.image_day_count || 0})</span>`;
 
     const wafCapNote = wafCap < wafCfgCap ? ` · 恢复降档(配${wafCfgCap})` : '';
-    const uploadTokNote = ` · 其中提交 ${rl.waf_submit_tokens ?? wafUsed}、上传 ${rl.waf_upload_tokens ?? rl.waf_window_upload_tokens ?? 0}`;
+    const uploadObsCount = Number(rl.waf_upload_tokens ?? rl.waf_window_upload_tokens ?? 0);
+    const uploadTokNote = uploadObsCount > 0 ? ` · 观测上传 ${uploadObsCount} 张(不占生成窗)` : '';
     const wafSub = wafUsed > 0
       ? `视频 ${rl.waf_video_tokens || 0} + 生图/放大 ${rl.waf_image_tokens || 0} tok${uploadTokNote}${wafCapNote} · 最早释放 ${cdSpan(rl.waf_next_recover_ts, '即将释放')} · ${fmtHM(rl.waf_full_clear_ts)} 清空`
-      : `当前 10m 窗空闲${wafCapNote} · 建卡/冷启/未发包计 0 tok`;
+      : `当前 10m 窗空闲${uploadTokNote}${wafCapNote} · 建卡/上传/冷启/未发包计 0 tok`;
 
     const hrDowngrade = hourEnabled && rl.hour_limit < rl.hour_configured_limit ? ` <span class="pill warn">恢复降档</span>` : '';
     const hourBlock = hourEnabled
@@ -499,7 +507,9 @@
         ${hourBlock}
         ${imgHourBlock}
         ${barRow('24 小时视频预算（次数）', `${rl.day_used} / ${rl.day_limit} 次`, rl.day_pct, rl.day_used > 0 ? `最早释放 ${cdSpan(rl.day_next_recover_ts, '即将释放')}（${fmtDateTime(rl.day_next_recover_ts)}）${charHint}` : `当前 24h 视频窗空闲${charHint}`, dayDowngrade)}
-        ${barRow('24 小时视频预算（积分）', `${fmtCredits(rl.day_credits_used)} / ${fmtCredits(rl.day_credits_limit)} 积分`, rl.day_credits_pct, `余 ${fmtCredits(rl.day_credits_remaining)} 积分 · ${fq.tier === 'free' ? '无订阅免费号 22:00–01:00 受限' : (fq.tier === 'pro' ? '付费 Pro 全天不受免费号时段限制' : '付费 Ultra 全天不受免费号时段限制')}`)}
+        ${Number(rl.day_credits_limit || 0) > 0
+          ? barRow('24 小时视频预算（积分）', `${fmtCredits(rl.day_credits_used)} / ${fmtCredits(rl.day_credits_limit)} 积分`, rl.day_credits_pct, `余 ${fmtCredits(rl.day_credits_remaining)} 积分 · ${fq.tier === 'free' ? '无订阅免费号 22:00–01:00 受限' : (fq.tier === 'pro' ? '付费 Pro 全天不受免费号时段限制' : '付费 Ultra 全天不受免费号时段限制')}`)
+          : `<div class="sub num" style="margin-top:4px">24h 已消耗 <strong>${fmtCredits(rl.day_credits_used)}</strong> 积分（Google Flow 无单日积分上限） · ${fq.tier === 'free' ? '无订阅免费号 22:00–01:00 受限' : (fq.tier === 'pro' ? '付费 Pro 全天不受免费号时段限制' : '付费 Ultra 全天不受免费号时段限制')}</div>`}
       </div>
       ${rl.untracked_db_24h > 0 ? `<div class="callout warn" style="margin-top:6px">本地 <span class="mono">gflow.db</span> 近 24h 额外记录了 <strong>+${rl.untracked_db_24h}</strong> 次未入账本的视频直调/MCP 生成，请注意实际风控频次。</div>` : ''}
       ${rl.untracked_db_image_24h > 0 ? `<div class="callout warn" style="margin-top:6px">本地 <span class="mono">gflow.db</span> 近 24h 额外记录了 <strong>+${rl.untracked_db_image_24h}</strong> 次未入账本的生图直调/MCP 生成。</div>` : ''}
@@ -656,7 +666,7 @@
           <div class="field"><label for="inp-f-hr" title="V2 默认 12 条/h（3×4整波）；60m 恢复期自动压回 6 条/h；0=关闭">1h 视频上限 (0=关闭)</label><input id="inp-f-hr" name="flowMaxPerHour" type="number" min="0" max="200" value="${Number(s.flowMaxPerHour ?? 12)}"></div>
           <div class="field"><label for="inp-f-imghr" title="V2 默认 24 次/h（4×6整波，4x=96张/h）；60m 恢复期自动压回 15 次/h；0=关闭">1h 生图上限 (0=关闭)</label><input id="inp-f-imghr" name="flowImageMaxPerHour" type="number" min="0" max="200" value="${Number(s.flowImageMaxPerHour ?? 24)}"></div>
           <div class="field"><label for="inp-f-day" title="V2 默认 60 条/天；60m 恢复期自动压回 24 条/天">24h 视频预算 (次)</label><input id="inp-f-day" name="flowMaxPerDay" type="number" min="1" max="1000" value="${Number(s.flowMaxPerDay ?? 60)}"></div>
-          <div class="field"><label for="inp-f-dcr">24h 视频积分预算</label><input id="inp-f-dcr" name="flowMaxDailyCredits" type="number" min="10" max="50000" value="${Number(s.flowMaxDailyCredits ?? 600)}"></div>
+          <div class="field"><label for="inp-f-dcr" title="Google Flow 无官方单日积分上限；默认 0 关闭，按需填正数启用自选预算">24h 积分预算 (0=无上限)</label><input id="inp-f-dcr" name="flowMaxDailyCredits" type="number" min="0" max="50000" value="${Number(s.flowMaxDailyCredits ?? 0)}"></div>
           <div class="field"><label for="inp-f-min">账号留存底线 (积分)</label><input id="inp-f-min" name="flowMinCredits" type="number" min="0" max="10000" value="${Number(s.flowMinCredits ?? 100)}"></div>
           <div class="field"><label for="inp-f-gap">最小调用间隔 (秒)</label><input id="inp-f-gap" name="flowMinGapSec" type="number" min="0" max="600" value="${Number(s.flowMinGapSec ?? 35)}"></div>
           <div class="field"><label for="inp-f-tier" title="UTC 14:00–17:00 (北京 22:00–01:00) 仅限无订阅免费号视频受限，付费 Ultra/Pro 全天不受限">账号档位</label><select id="inp-f-tier" name="flowTier"><option value="paid"${flowTier === 'paid' ? ' selected' : ''}>付费 Ultra/Pro (不受免费时段限)</option><option value="free"${flowTier === 'free' ? ' selected' : ''}>无订阅免费号 (22–01点压回≤6)</option></select></div>

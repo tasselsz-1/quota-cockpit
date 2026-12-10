@@ -5,9 +5,10 @@
 //    24h/7d stats, EOF tracking, empirical 429 ceiling calibration, and
 //    optional workspace `api_call_ledger.json` linking.
 // 2. Google Flow Cross-Modal Quota (`flow_report.py`): local zero-network V2.1
-//    multi-account & family-group monitor (per-account 10m WAF wall, 60m recovery
-//    & 2-stage probe, 3h radio silence, upload 429 breaker, warm daemon & Chrome
-//    cold-launch gates, bidirectional cross-modal cooldowns, 5 zero-credit daily
+//    multi-account & family-group monitor (per-account 10m generation WAF wall,
+//    3-tier stateful 403 silence & dual-gate modality recovery with 2-stage probe,
+//    upload 429 breaker, warm daemon & Chrome cold-launch gates, bidirectional
+//    cross-modal cooldowns, no default daily credit cap, 5 zero-credit daily
 //    image/upscale pools incl. Nano Banana 3, shared credit/image pools, gflow.db
 //    30d history, project rotation scans, and per-profile on-demand credit sync).
 // 3. Live Dual Quota Pools (`GetAvailableModels` + `RetrieveUserQuotaSummary` RPCs):

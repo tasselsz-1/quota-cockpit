@@ -207,12 +207,12 @@ function buildFixtureDashboard() {
       hardCap: 60,
       tokenCap: 0,
       countMode: 'attempts',
-      flowPolicyVersion: 4,
+      flowPolicyVersion: 5,
       flowMaxRecaptcha10m: 8,
       flowMaxPerHour: 12,
       flowMaxPerDay: 60,
       flowImageMaxPerHour: 24,
-      flowMaxDailyCredits: 600,
+      flowMaxDailyCredits: 0,
       flowMinCredits: 100,
       flowMinGapSec: 35,
       flowTier: 'paid',
@@ -403,9 +403,9 @@ function buildFixtureDashboard() {
         day_configured_limit: 60,
         day_pct: 7,
         day_credits_used: 40,
-        day_credits_limit: 600,
-        day_credits_pct: 7,
-        day_credits_remaining: 560,
+        day_credits_limit: 0,
+        day_credits_pct: 0,
+        day_credits_remaining: null,
         all_modal_hour_count: 6,
         all_modal_day_count: 10,
         image_day_count: 6,
@@ -584,6 +584,7 @@ test('end-to-end VM execution of all 10 classic scripts renders all 5 tabs witho
   assert.ok(overviewHtml.includes('本段 12 步') && overviewHtml.includes('1,581'), 'Overview steps strip must show segment and total step counts');
   assert.ok(flowCardIdx > ovStepsIdx, 'Flow card must appear AFTER Context/Steps card in rendered Overview HTML');
   assert.ok(overviewHtml.includes('10m WAF'), 'Overview Flow card must display 10m WAF cross-modal meter');
+  assert.ok(overviewHtml.includes('已用 40'), 'Overview Flow card must show unlimited 24h credit spend when daily cap is 0');
 
   QC.setTab('flow');
   const flowHtml = viewEl.innerHTML;
@@ -592,6 +593,8 @@ test('end-to-end VM execution of all 10 classic scripts renders all 5 tabs witho
   assert.ok(flowHtml.includes('Chrome 冷启硬闸门'), 'Flow tab must render Chrome cold-launch hard gate');
   assert.ok(flowHtml.includes('1 小时视频硬顶'), 'Flow tab must render V2 1h video cap (12/h)');
   assert.ok(flowHtml.includes('1 小时生图硬顶'), 'Flow tab must render V2 1h image cap (24/h)');
+  assert.ok(flowHtml.includes('Google Flow 无单日积分上限'), 'Flow tab must render unlimited daily credit spend line when cap is 0');
+  assert.ok(!flowHtml.includes('40 / 600 积分'), 'Flow tab must NOT display legacy 600 daily credit cap by default');
   assert.ok(flowHtml.includes('Flow 0 积分生图与放大五日池'), 'Flow tab must render 0-credit image & upscale daily pools');
   assert.ok(flowHtml.includes('Nano Banana 3 · 1K'), 'Flow tab must display Nano Banana 3 pool label');
   assert.ok(flowHtml.includes('Nano Banana 2 / Lite'), 'Flow tab must display image pool labels');

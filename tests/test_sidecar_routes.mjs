@@ -153,7 +153,7 @@ test('migrateLegacyFlowDefaults upgrades exact v1 and v2 defaults while preservi
   assert.equal(upgradedV1.flowMaxPerHour, 12);
   assert.equal(upgradedV1.flowMaxPerDay, 60);
   assert.equal(upgradedV1.flowImageMaxPerHour, 24);
-  assert.equal(upgradedV1.flowMaxDailyCredits, 600);
+  assert.equal(upgradedV1.flowMaxDailyCredits, 0);
   assert.equal(upgradedV1.flowTier, 'paid');
 
   const legacyV2 = {
@@ -170,6 +170,7 @@ test('migrateLegacyFlowDefaults upgrades exact v1 and v2 defaults while preservi
   assert.equal(upgradedV2.flowMaxPerHour, 12);
   assert.equal(upgradedV2.flowMaxPerDay, 60);
   assert.equal(upgradedV2.flowImageMaxPerHour, 24);
+  assert.equal(upgradedV2.flowMaxDailyCredits, 0);
   assert.equal(upgradedV2.flowTier, 'paid');
 
   const legacyCustom = {
@@ -219,8 +220,9 @@ test('v4 account metadata keeps valid overrides and v3 custom thresholds', () =>
   const s = normalizeSettings(migrateLegacyFlowDefaults({
     flowPolicyVersion: 3, flowMaxPerHour: 0, flowMaxPerDay: 36, flowMaxDailyCredits: 600, flowAccountMeta: raw,
   }));
-  assert.equal(s.flowPolicyVersion, 4);
+  assert.equal(s.flowPolicyVersion, 5);
   assert.equal(s.flowMaxPerHour, 0);
+  assert.equal(s.flowMaxDailyCredits, 0);
   assert.deepEqual(s.flowAccountMeta, { sample: { tier: 'pro', label: 'Peer', familyGroup: 'Group', shareCredits: false, shareImagePools: true } });
   assert.deepEqual(normalizeSettings({ softCap: 40 }, s).flowAccountMeta, s.flowAccountMeta);
   assert.deepEqual(normalizeSettings({ flowAccountMeta: {} }, s).flowAccountMeta, {});

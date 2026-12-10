@@ -61,7 +61,12 @@ from .constants import (
     VIDEO_MODELS,
     VIDEO_SUBMIT_ACTIONS,
     WAF_PROBE_REQUIRED_OK,
+    WAF_RECOVERY_IDLE_EXPIRE_SEC,
+    WAF_RECOVERY_IMAGE_MIN_OK,
+    WAF_RECOVERY_IMAGE_MIN_SEC,
     WAF_RECOVERY_SEC,
+    WAF_RECOVERY_VIDEO_MIN_OK,
+    WAF_RECOVERY_VIDEO_MIN_SEC,
     WAF_WINDOW_SEC,
     WEEK_SEC,
     canonical_model_id,
@@ -154,6 +159,9 @@ def compute_breaker(raw_breaker: dict[str, Any], now: float) -> dict[str, Any]:
         "reset_at": reset_at,
         "reset_ts": round(reset_ts) if reset_ts > 0 else 0,
         "radio_silence": silence_until > now,
+        "waf_escalation_tier": safe_int(raw_breaker.get("waf_escalation_tier"), 0),
+        "waf_trigger_stage": str(raw_breaker.get("waf_trigger_stage") or ""),
+        "manual_remediation_required": bool(raw_breaker.get("manual_remediation_required")),
         "waf_hits_24h": 0,
         "gen_429_24h": 0,
     }
@@ -555,59 +563,115 @@ def _build_single_account_state(
     reset_ts = safe_float(breaker.get("reset_ts"), 0.0)
 
     breaker_reason_low = breaker["reason"].lower()
+    breaker_tier = safe_int(ledger["breaker"].get("waf_escalation_tier"), 0)
+    if breaker_tier <= 0 and breaker["open"]:
+        if breaker["remaining_sec"] > 43200 or "24 小时" in breaker["reason"] or "tier 3" in breaker_reason_low:
+            breaker_tier = 3
+        elif breaker["remaining_sec"] > 5400 or waf_hits_24h >= 2 or "3 小时" in breaker["reason"] or "tier 2" in breaker_reason_low:
+            breaker_tier = 2
+        elif breaker["radio_silence"]:
+            breaker_tier = 1
     radio_silence_active = bool(
         breaker["open"] and (
-            breaker["radio_silence"] or waf_hits_24h >= 2
+            breaker["radio_silence"] or breaker_tier >= 2 or waf_hits_24h >= 2
             or breaker["remaining_sec"] > 5400
             or any(
                 k in breaker_reason_low
-                for k in ("无线电静默", "radio_silence", "radio silence", "3h", "second_waf", "24h二撞")
+                for k in ("无线电静默", "radio_silence", "radio silence", "3h", "24h", "24 小时", "second_waf", "24h二撞", "tier 2", "tier 3")
             )
         )
     )
     breaker["radio_silence"] = radio_silence_active
+    breaker["waf_escalation_tier"] = breaker_tier
     breaker["waf_hits_24h"] = waf_hits_24h
     breaker["gen_429_24h"] = gen_429_24h
 
-    # Recovery window starts when 403 cooldown ends (or manual reset if unlocked early) and lasts 60 minutes.
-    recovery_anchor_ts = 0.0
-    if not breaker["open"]:
-        if last_waf_cooldown_until_ts > 0.0:
-            if last_waf_cooldown_until_ts <= now_ts:
-                recovery_anchor_ts = last_waf_cooldown_until_ts
-            elif reset_ts > 0.0 and reset_ts >= last_waf_ts:
-                recovery_anchor_ts = reset_ts
-        elif last_waf_ts > 0.0:
-            # Backward-compatible fallback for older ledgers missing last_waf_cooldown_until_ts
-            recovery_anchor_ts = max(last_waf_ts, reset_ts if reset_ts >= last_waf_ts else 0.0)
-    recent_waf_recovery = (
-        (not breaker["open"])
-        and recovery_anchor_ts > 0.0
-        and (recovery_anchor_ts <= now_ts < recovery_anchor_ts + WAF_RECOVERY_SEC)
-    )
-    waf_recovery_until_ts = round(recovery_anchor_ts + WAF_RECOVERY_SEC) if recent_waf_recovery else 0
-    waf_recovery_remaining_sec = (
-        max(0, int(math.ceil(waf_recovery_until_ts - now_ts))) if recent_waf_recovery else 0
-    )
-
-    probe_since_ts = max(last_waf_ts, reset_ts if (reset_ts > last_waf_ts and not breaker["open"]) else 0.0)
-    post_waf_ok_count = (
-        sum(
-            1 for e in submitted_events
-            if e["ts"] > probe_since_ts
+    # Dual-gate WAF recovery (AND): starts ticking on first post-WAF OK (never silently skipped when idle);
+    # video requires >=90m AND >=8 OK, image requires >=60m AND >=15 OK, with 48h legacy idle fallback.
+    stored_graduated_ts = safe_float(ledger.get("waf_graduated_ts"), 0.0)
+    post_waf_ok_events = sorted(
+        (
+            e for e in submitted_events
+            if last_waf_ts > 0.0
+            and e["ts"] > last_waf_ts
+            and e["ts"] <= now_ts
             and e["outcome"].upper() == "OK"
             and e["action"] in RECAPTCHA_ACTIONS
-        )
-        if recent_waf_recovery
-        else 0
+            and e["action"] != "character"
+        ),
+        key=lambda e: e["ts"],
     )
+    vid_ok = sum(1 for e in post_waf_ok_events if e["domain"] == "video")
+    img_ok = sum(1 for e in post_waf_ok_events if e["domain"] == "image")
+    if vid_ok > 0 and img_ok == 0:
+        rec_modality = "video"
+    elif img_ok > 0 and vid_ok == 0:
+        rec_modality = "image"
+    elif post_waf_ok_events:
+        rec_modality = "image" if post_waf_ok_events[-1]["domain"] == "image" else "video"
+    else:
+        last_waf_ev = next(
+            (e for e in reversed(rolling_source_events) if e.get("is_waf") and abs(e["ts"] - last_waf_ts) <= 10.0),
+            None,
+        )
+        rec_modality = "image" if (last_waf_ev and last_waf_ev.get("domain") == "image") else "video"
+    req_dur_sec = WAF_RECOVERY_IMAGE_MIN_SEC if rec_modality == "image" else WAF_RECOVERY_VIDEO_MIN_SEC
+    req_ok_count = WAF_RECOVERY_IMAGE_MIN_OK if rec_modality == "image" else WAF_RECOVERY_VIDEO_MIN_OK
+
+    first_ok_ts = post_waf_ok_events[0]["ts"] if post_waf_ok_events else 0.0
+    raw_post_ok = len(post_waf_ok_events)
+    active_elapsed_sec = max(0.0, now_ts - first_ok_ts) if first_ok_ts > 0.0 else 0.0
+    anchor_for_idle = (
+        last_waf_cooldown_until_ts
+        if (last_waf_ts > 0.0 and last_waf_cooldown_until_ts > last_waf_ts)
+        else last_waf_ts
+    )
+    # Backward compatibility for ledgers setting only last_waf_cooldown_until_ts without last_waf_ts
+    effective_waf_present = last_waf_ts > 0.0 or last_waf_cooldown_until_ts > 0.0
+    if last_waf_ts <= 0.0 and last_waf_cooldown_until_ts > 0.0:
+        anchor_for_idle = last_waf_cooldown_until_ts
+    persisted_graduated = bool(last_waf_ts > 0.0 and stored_graduated_ts > last_waf_ts and stored_graduated_ts <= now_ts)
+    dynamic_graduated = bool(
+        effective_waf_present and first_ok_ts > 0.0 and active_elapsed_sec >= req_dur_sec and raw_post_ok >= req_ok_count
+    )
+    idle_aged_out = bool(
+        effective_waf_present
+        and not breaker["open"]
+        and raw_post_ok == 0
+        and anchor_for_idle > 0.0
+        and (now_ts - anchor_for_idle) >= WAF_RECOVERY_IDLE_EXPIRE_SEC
+    )
+    waf_graduated = bool((not effective_waf_present) or persisted_graduated or dynamic_graduated or idle_aged_out)
+    recent_waf_recovery = bool((not breaker["open"]) and effective_waf_present and (now_ts >= last_waf_ts) and not waf_graduated)
+
+    recovery_anchor_ts = 0.0
+    if recent_waf_recovery:
+        if first_ok_ts > 0.0:
+            recovery_anchor_ts = first_ok_ts
+            waf_recovery_until_ts = round(first_ok_ts + req_dur_sec)
+            waf_recovery_remaining_sec = max(0, int(math.ceil((first_ok_ts + req_dur_sec) - now_ts)))
+        else:
+            recovery_anchor_ts = max(last_waf_ts, anchor_for_idle)
+            waf_recovery_until_ts = round(max(now_ts, anchor_for_idle) + req_dur_sec)
+            waf_recovery_remaining_sec = int(math.ceil(req_dur_sec))
+        post_waf_ok_count = raw_post_ok
+    else:
+        waf_recovery_until_ts = 0
+        waf_recovery_remaining_sec = 0
+        post_waf_ok_count = 0
     in_waf_probe_phase = bool(recent_waf_recovery and post_waf_ok_count < WAF_PROBE_REQUIRED_OK)
+    waf_escalation_tier = (
+        breaker_tier if breaker["open"]
+        else (max(1, min(3, safe_int(ledger.get("waf_escalation_tier"), 0))) if (recent_waf_recovery and safe_int(ledger.get("waf_escalation_tier"), 0) > 0)
+              else (max(1, min(2, waf_hits_24h or 1)) if recent_waf_recovery else 0))
+    )
 
     # Free-tier peak hours (UTC 14-17 / CST 22-01): paid Ultra is NOT throttled by this clause.
     peak_hours = is_peak_hours(now_ts)
     peak_slowdown_active = bool(apply_peak_slowdown and peak_hours)
 
-    # Combined 10-minute WAF reCAPTCHA token window (video + image + upscale; character/chrome_launch/unsubmitted = 0)
+    # Combined 10-minute WAF reCAPTCHA generation token window (video + image + upscale submit_tokens only;
+    # POST /assets image uploads, character creation, chrome_launch, and unsubmitted events do NOT consume it)
     configured_waf_cap = min(max(1, int(max_recaptcha_10m)), MAX_RECAPTCHA_HARD_CEILING)
     effective_waf_cap = (
         min(configured_waf_cap, RECOVERY_MAX_RECAPTCHA_10M)
@@ -615,13 +679,18 @@ def _build_single_account_state(
         else configured_waf_cap
     )
     waf_events = [
-        {**e, "waf_tokens": e["submit_tokens"] + e["upload_tokens"]} for e in submitted_events
+        {**e, "waf_tokens": e["submit_tokens"]} for e in submitted_events
         if e["action"] in RECAPTCHA_ACTIONS and now_ts - WAF_WINDOW_SEC < e["ts"] <= now_ts
-        and e["submit_tokens"] + e["upload_tokens"] > 0
+        and e["submit_tokens"] > 0
+    ]
+    waf_upload_events = [
+        e for e in submitted_events
+        if e["action"] in RECAPTCHA_ACTIONS and now_ts - WAF_WINDOW_SEC < e["ts"] <= now_ts
+        and e["upload_tokens"] > 0
     ]
     waf_submit_tokens = sum(e["submit_tokens"] for e in waf_events)
-    waf_window_upload_tokens = sum(e["upload_tokens"] for e in waf_events)
-    waf_window_tokens = waf_submit_tokens + waf_window_upload_tokens
+    waf_window_upload_tokens = sum(e["upload_tokens"] for e in waf_upload_events)
+    waf_window_tokens = waf_submit_tokens
     waf_video_tokens = sum(e["waf_tokens"] for e in waf_events if e["domain"] == "video")
     waf_image_tokens = sum(e["waf_tokens"] for e in waf_events if e["domain"] == "image")
     hour_upload_tokens = sum(
@@ -1166,7 +1235,7 @@ def _build_single_account_state(
         (hour_enabled and hour_used >= effective_max_per_hour)
         or (image_hour_enabled and image_hour_used >= effective_image_max_per_hour)
         or day_used >= effective_max_per_day
-        or day_credits_used >= max_daily_credits
+        or (max_daily_credits > 0 and day_credits_used >= max_daily_credits)
     ):
         health = "critical"
         status_label = "已达限流"
@@ -1193,7 +1262,7 @@ def _build_single_account_state(
     elif in_waf_probe_phase:
         health = "warning"
         status_label = "探针恢复"
-        status_reason = f"60m WAF 恢复期两阶探针中（已完成 {post_waf_ok_count}/{WAF_PROBE_REQUIRED_OK}，间隔 3–5 分钟）"
+        status_reason = f"WAF 恢复期两阶探针中（已完成 {post_waf_ok_count}/{WAF_PROBE_REQUIRED_OK}，间隔 3–5 分钟；双达标毕业需 {rec_modality} ≥{int(req_dur_sec//60)}m 且 ≥{req_ok_count} 条）"
     elif heat_rest_due:
         health = "warning"
         status_label = "建议大休"
@@ -1296,6 +1365,14 @@ def _build_single_account_state(
             "apply_peak_slowdown": bool(apply_peak_slowdown),
             "peak_slowdown_active": peak_slowdown_active,
             "recent_waf_recovery": recent_waf_recovery,
+            "waf_escalation_tier": waf_escalation_tier,
+            "waf_graduated": waf_graduated,
+            "waf_recovery_modality": rec_modality,
+            "waf_recovery_started_ts": round(first_ok_ts) if recent_waf_recovery and first_ok_ts > 0.0 else 0,
+            "waf_recovery_required_sec": int(req_dur_sec),
+            "waf_recovery_required_ok": int(req_ok_count),
+            "waf_recovery_elapsed_sec": int(round(active_elapsed_sec)) if recent_waf_recovery else 0,
+            "waf_recovery_ok_remaining": max(0, int(req_ok_count) - post_waf_ok_count) if recent_waf_recovery else 0,
             "last_waf_ts": round(last_waf_ts) if last_waf_ts > 0 else 0,
             "last_waf_cooldown_until_ts": round(last_waf_cooldown_until_ts) if last_waf_cooldown_until_ts > 0 else 0,
             "waf_recovery_until_ts": waf_recovery_until_ts,
@@ -1330,7 +1407,7 @@ def _build_single_account_state(
             "day_pct": day_pct,
             "day_credits_used": day_credits_used,
             "day_credits_limit": max_daily_credits,
-            "day_credits_remaining": max(0.0, round(max_daily_credits - day_credits_used, 1)),
+            "day_credits_remaining": max(0.0, round(max_daily_credits - day_credits_used, 1)) if max_daily_credits > 0 else None,
             "day_credits_pct": day_credits_pct,
             "day_next_recover_ts": day_next_recover_ts,
             "day_full_clear_ts": day_full_clear_ts,
@@ -1592,7 +1669,7 @@ def main(argv: list[str] | None = None) -> int:
         max_per_hour=max(0, args.max_per_hour),
         max_per_day=max(1, args.max_per_day),
         image_max_per_hour=max(0, args.image_max_per_hour),
-        max_daily_credits=max(1.0, args.max_daily_credits),
+        max_daily_credits=max(0.0, args.max_daily_credits),
         min_remaining_credits=max(0.0, args.min_remaining_credits),
         min_gap_sec=max(0.0, args.min_gap_sec),
         max_recaptcha_10m=min(MAX_RECAPTCHA_HARD_CEILING, max(1, args.max_recaptcha_10m)),

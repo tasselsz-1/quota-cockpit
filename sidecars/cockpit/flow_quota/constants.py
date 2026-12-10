@@ -16,7 +16,13 @@ CREDITS_CACHE_VERSION = 2
 CREDITS_HISTORY_MAX = 60
 
 WAF_WINDOW_SEC = 600.0
-WAF_RECOVERY_SEC = 3600.0  # 60-minute recovery window after 403 cooldown ends
+WAF_RECOVERY_SEC = 3600.0  # Legacy/image minimum recovery duration (60m from first post-WAF OK)
+WAF_RECOVERY_VIDEO_MIN_SEC = 5400.0  # Video recovery dual-gate duration floor (90m from first post-WAF OK)
+WAF_RECOVERY_VIDEO_MIN_OK = 8  # Video recovery dual-gate consecutive OK floor
+WAF_RECOVERY_IMAGE_MIN_SEC = 3600.0  # Image recovery dual-gate duration floor (60m from first post-WAF OK)
+WAF_RECOVERY_IMAGE_MIN_OK = 15  # Image recovery dual-gate consecutive OK floor
+WAF_RECOVERY_IDLE_EXPIRE_SEC = 172800.0  # 48h legacy ledger idle fallback
+WAF_TIER3_COOLDOWN_SEC = 86400.0  # Tier 3 sticky 403 cooldown (24h + manual remediation)
 CHROME_LAUNCH_15M_SEC = 900.0
 CROSS_MODAL_COOLDOWN_SEC = 900.0  # 15m bidirectional image <-> video/upscale cooldown
 CROSS_MODAL_RECOVERY_COOLDOWN_SEC = 1800.0  # 30m during 60m WAF recovery
@@ -45,7 +51,7 @@ DEFAULT_MAX_PER_HOUR = 12
 RECOVERY_MAX_PER_HOUR = 6
 DEFAULT_MAX_PER_DAY = 60
 RECOVERY_MAX_PER_DAY = 24
-DEFAULT_MAX_DAILY_CREDITS = 600.0
+DEFAULT_MAX_DAILY_CREDITS = 0.0  # Google Flow has no daily credit cap; 0 disables the optional cap
 DEFAULT_MIN_REMAINING_CREDITS = 100.0
 DEFAULT_MIN_GAP_SEC = 35.0
 

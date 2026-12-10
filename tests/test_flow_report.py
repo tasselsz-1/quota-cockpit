@@ -98,7 +98,8 @@ class TestFlowReport(unittest.TestCase):
             self.assertEqual(list(accounts), ["a", "b", "c"])
             self.assertEqual(rep["default_profile"], "a")
             self.assertEqual(rep["rolling"], accounts["a"]["rolling"])
-            self.assertEqual([a["rolling"]["waf_window_tokens"] for a in accounts.values()], [3, 1, 1])
+            self.assertEqual([a["rolling"]["waf_window_tokens"] for a in accounts.values()], [1, 1, 1])
+            self.assertEqual(accounts["a"]["rolling"]["waf_window_upload_tokens"], 2)
             self.assertEqual([a["rolling"]["image_hour_used"] for a in accounts.values()], [1, 1, 1])
             self.assertEqual([a["health"] for a in accounts.values()], ["ok", "locked", "ok"])
             self.assertEqual(accounts["a"]["credits"]["estimated_total"], 440)
@@ -139,8 +140,8 @@ class TestFlowReport(unittest.TestCase):
             ledger.write_text(json.dumps({"last_waf_cooldown_until_ts": now - 2700, "events": events}), encoding="utf-8")
             rep = fr.build_report(ledger, root, root/"cache.json", now=now, max_chrome_launches_day=9)
             r, cl = rep["rolling"], rep["chrome_launches"]
-            self.assertEqual([r[k] for k in ("waf_submit_tokens", "waf_upload_tokens", "waf_video_tokens", "waf_image_tokens")], [1, 2, 1, 2])
-            self.assertEqual(sum(b["count"] for b in r["waf_schedule"]), 3)
+            self.assertEqual([r[k] for k in ("waf_window_tokens", "waf_submit_tokens", "waf_upload_tokens", "waf_video_tokens", "waf_image_tokens")], [1, 1, 2, 1, 0])
+            self.assertEqual(sum(b["count"] for b in r["waf_schedule"]), 1)
             self.assertEqual([cl[k] for k in ("used_15m", "used_recovery_window", "limit_recovery_window", "limit_day")], [0, 2, 2, 9])
             self.assertTrue(cl["blocked"])
             self.assertEqual(rep["daemon"]["effective_page_max_mints"], 12)
@@ -291,6 +292,7 @@ class TestFlowReport(unittest.TestCase):
                     {"ts": now - 1800, "action": "i2v", "episode": "ep01", "segment": "seg_01", "credits": 10.0, "outcome": "OK", "exit_code": 0},
                     {"ts": now - 600, "action": "i2v", "episode": "ep01", "segment": "seg_02", "credits": 20.0, "outcome": "OK", "exit_code": 0},
                 ],
+                "waf_graduated_ts": now - 100,
                 "updated_at": iso(-600),
             }
             ledger_path.write_text(json.dumps(ledger_data), encoding="utf-8")
@@ -545,7 +547,7 @@ class TestFlowReport(unittest.TestCase):
             self.assertEqual(rep["rolling"]["image_hour_used"], 2)
             self.assertEqual(rep["rolling"]["all_modal_day_count"], 8)
             self.assertEqual(rep["rolling"]["all_modal_hour_count"], 8)
-            self.assertEqual(rep["rolling"]["waf_window_tokens"], 5)
+            self.assertEqual(rep["rolling"]["waf_window_tokens"], 3)
             self.assertEqual(rep["rolling"]["waf_window_upload_tokens"], 2)
             self.assertEqual(rep["rolling"]["waf_effective_limit"], 8)
             # Bidirectional cross-modal cooldown: last modality is image at now-100 -> switching to video blocked ~800s
@@ -609,8 +611,9 @@ class TestFlowReport(unittest.TestCase):
             self.assertEqual(rep_free["health"], "critical")
             self.assertEqual(rep_free["status_label"], "10m 满窗")
 
-            # 2. 60-minute post-cooldown WAF recovery downgrades ALL caps + activates 2-stage probe
-            cooldown_end = non_peak_now - 900  # ended 15m ago -> 45m left in 60m recovery window
+            # 2. Dual-gate post-WAF recovery starts ticking from first post-WAF OK (now-300)
+            #    Image requires >=60m (3600s) AND >=15 OK -> 3300s remaining, still in 2-stage probe (1/2)
+            cooldown_end = non_peak_now - 900
             ledger_path.write_text(json.dumps({
                 "version": 2,
                 "breaker": {"active": False},
@@ -623,7 +626,9 @@ class TestFlowReport(unittest.TestCase):
             }), encoding="utf-8")
             rep_rec = fr.build_report(ledger_path, tdir / "nogflow", cache_path, now=non_peak_now)
             self.assertTrue(rep_rec["rolling"]["recent_waf_recovery"])
-            self.assertEqual(rep_rec["rolling"]["waf_recovery_remaining_sec"], 2700)
+            self.assertEqual(rep_rec["rolling"]["waf_recovery_remaining_sec"], 3300)
+            self.assertEqual(rep_rec["rolling"]["waf_recovery_modality"], "image")
+            self.assertEqual(rep_rec["rolling"]["waf_recovery_required_ok"], 15)
             self.assertEqual(rep_rec["rolling"]["waf_effective_limit"], 6)
             self.assertEqual(rep_rec["rolling"]["hour_limit"], 6)
             self.assertEqual(rep_rec["rolling"]["day_limit"], 24)
@@ -636,7 +641,7 @@ class TestFlowReport(unittest.TestCase):
             self.assertEqual(rep_rec["health"], "warning")
             self.assertEqual(rep_rec["status_label"], "探针恢复")
 
-            # 3. After 60m recovery expires (cooldown ended 65m ago) -> returns to normal V2 caps
+            # 3a. Idle 65m after cooldown with 0 OKs MUST NOT silently skip recovery/probe!
             ledger_path.write_text(json.dumps({
                 "version": 2,
                 "breaker": {"active": False},
@@ -644,8 +649,25 @@ class TestFlowReport(unittest.TestCase):
                 "last_waf_cooldown_until_ts": non_peak_now - 3900,
                 "events": [],
             }), encoding="utf-8")
+            rep_idle = fr.build_report(ledger_path, tdir / "nogflow", cache_path, now=non_peak_now)
+            self.assertTrue(rep_idle["rolling"]["recent_waf_recovery"])
+            self.assertTrue(rep_idle["rolling"]["in_waf_probe_phase"])
+
+            # 3b. Dual-gate graduation (video: >=90m AND >=8 OK) returns to normal V2 caps
+            vid_ok_events = [
+                {"ts": non_peak_now - 6000 + i * 600, "action": "i2v", "credits": 10.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1}
+                for i in range(8)
+            ]
+            ledger_path.write_text(json.dumps({
+                "version": 2,
+                "breaker": {"active": False},
+                "last_waf_ts": non_peak_now - 9000,
+                "last_waf_cooldown_until_ts": non_peak_now - 6500,
+                "events": vid_ok_events,
+            }), encoding="utf-8")
             rep_after = fr.build_report(ledger_path, tdir / "nogflow", cache_path, now=non_peak_now)
             self.assertFalse(rep_after["rolling"]["recent_waf_recovery"])
+            self.assertTrue(rep_after["rolling"]["waf_graduated"])
             self.assertEqual(rep_after["rolling"]["waf_effective_limit"], 8)
             self.assertEqual(rep_after["rolling"]["hour_limit"], 12)
             self.assertEqual(rep_after["rolling"]["day_limit"], 60)

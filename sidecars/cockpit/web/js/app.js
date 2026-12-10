@@ -140,7 +140,7 @@
         flowMaxPerHour: 12,
         flowMaxPerDay: 60,
         flowImageMaxPerHour: 24,
-        flowMaxDailyCredits: 600,
+        flowMaxDailyCredits: 0,
         flowMinCredits: 100,
         flowMinGapSec: 35,
         flowTier: 'paid',
@@ -229,7 +229,7 @@
       const flowMaxPerHour = Math.max(0, Math.min(200, parseNum(flowForm.elements.flowMaxPerHour, 12)));
       const flowMaxPerDay = Math.max(Math.max(1, flowMaxPerHour), parseNum(flowForm.elements.flowMaxPerDay, 60));
       const flowImageMaxPerHour = Math.max(0, Math.min(200, parseNum(flowForm.elements.flowImageMaxPerHour, 24)));
-      const flowMaxDailyCredits = Math.max(10, parseNum(flowForm.elements.flowMaxDailyCredits, 600));
+      const flowMaxDailyCredits = Math.max(0, parseNum(flowForm.elements.flowMaxDailyCredits, 0));
       const flowMinCredits = Math.max(0, parseNum(flowForm.elements.flowMinCredits, 100));
       const flowMinGapSec = Math.max(0, parseNum(flowForm.elements.flowMinGapSec, 35));
       const flowTier = flowForm.elements.flowTier?.value === 'free' ? 'free' : 'paid';

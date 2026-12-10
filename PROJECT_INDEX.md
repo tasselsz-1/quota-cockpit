@@ -40,12 +40,12 @@
 
 | Method | Route | Definition | Responsibility |
 | --- | --- | --- | --- |
-| `GET` | `/api/dashboard` | `sidecars/cockpit/main.mjs` (L88-L112) | Aggregates pools, context, imageQuota, flowQuota, and active pool metadata. |
-| `POST` | `/api/settings` | `sidecars/cockpit/main.mjs` (L114-L134) | Persists normalized settings, invalidates image/flow caches, and refreshes both reports. |
-| `POST` | `/api/flow/sync-credits` | `sidecars/cockpit/main.mjs` (L136-L152) | Runs explicit manual Flow live credit sync (`--sync-credits`) when profile is unlocked. |
-| `POST` | `/api/calibration/pin` | `sidecars/cockpit/main.mjs` (L154-L172) | Pins or unpins the empirical 5h image safe peak (`--pin-peak` / `--unpin-peak`). |
-| `POST` | `/api/calibration/reset` | `sidecars/cockpit/main.mjs` (L174-L184) | Deletes `image-calibration.json`, invalidates cache, and rebuilds image quota report. |
-| `GET` | `/api/report` | `sidecars/cockpit/main.mjs` (L186-L193) | Refreshes pool state (cached) and returns context report for a single conversation. |
+| `GET` | `/api/dashboard` | `sidecars/cockpit/main.mjs` (L89-L113) | Aggregates pools, context, imageQuota, flowQuota, and active pool metadata. |
+| `POST` | `/api/settings` | `sidecars/cockpit/main.mjs` (L115-L135) | Persists normalized settings, invalidates image/flow caches, and refreshes both reports. |
+| `POST` | `/api/flow/sync-credits` | `sidecars/cockpit/main.mjs` (L137-L153) | Runs explicit manual Flow live credit sync (`--sync-credits`) when profile is unlocked. |
+| `POST` | `/api/calibration/pin` | `sidecars/cockpit/main.mjs` (L155-L173) | Pins or unpins the empirical 5h image safe peak (`--pin-peak` / `--unpin-peak`). |
+| `POST` | `/api/calibration/reset` | `sidecars/cockpit/main.mjs` (L175-L185) | Deletes `image-calibration.json`, invalidates cache, and rebuilds image quota report. |
+| `GET` | `/api/report` | `sidecars/cockpit/main.mjs` (L187-L194) | Refreshes pool state (cached) and returns context report for a single conversation. |
 
 **Static Web Routes** (`sidecars/cockpit/lib/runner.mjs` → `registerWebAssets`, all served with `Cache-Control: no-store` & `X-Content-Type-Options: nosniff`, 13 routes): `/`, `/web/index.html`, `/web/js/actions.js`, `/web/js/app.js`, `/web/js/formatters.js`, `/web/js/render-context.js`, `/web/js/render-flow.js`, `/web/js/render-header.js`, `/web/js/render-image.js`, `/web/js/render-overview.js`, `/web/js/render-pools.js`, `/web/js/state.js`, `/web/styles.css`
 
@@ -76,7 +76,7 @@
 
 ## 4. 分层模块目录总览（自动统计行数）
 
-### Frontend (`sidecars/cockpit/web/`) — 12 files, 3191 lines
+### Frontend (`sidecars/cockpit/web/`) — 12 files, 3201 lines
 
 | File | Lines | Description |
 | --- | --- | --- |
@@ -85,7 +85,7 @@
 | `sidecars/cockpit/web/js/app.js` | 286 | DOM diff renderer, tab router, event delegation, and polling loop. |
 | `sidecars/cockpit/web/js/formatters.js` | 173 | Token/duration/currency/credit formatters, countdown tags, and grid cell helpers. |
 | `sidecars/cockpit/web/js/render-context.js` | 338 | Context & Prompt Cache tab: 100-dot grid, cache hit analytics, and file sections. |
-| `sidecars/cockpit/web/js/render-flow.js` | 682 | Google Flow tab: 10m cross-modal WAF wall, 0-credit image/upscale pools, synced credits, 24h video caps, breakers, and settings. |
+| `sidecars/cockpit/web/js/render-flow.js` | 692 | Google Flow tab: 10m cross-modal WAF wall, 0-credit image/upscale pools, synced credits, 24h video caps, breakers, and settings. |
 | `sidecars/cockpit/web/js/render-header.js` | 94 | Sticky header renderer for active model, pool pill, and 5h/weekly summary. |
 | `sidecars/cockpit/web/js/render-image.js` | 455 | Image Quota tab: anchor gauge, rolling schedules, calibration, and settings form. |
 | `sidecars/cockpit/web/js/render-overview.js` | 216 | Overview tab summary cards (Image, Pools, Context/Cache, Flow). |
@@ -93,7 +93,7 @@
 | `sidecars/cockpit/web/js/state.js` | 58 | Shared reactive UI state, polling interval, and context category constants. |
 | `sidecars/cockpit/web/styles.css` | 414 | Cockpit dark theme variables, layout cards, grids, badges, and scrollbar styles. |
 
-### Node Backend (`sidecars/cockpit/`) — 10 files, 2082 lines
+### Node Backend (`sidecars/cockpit/`) — 10 files, 2084 lines
 
 | File | Lines | Description |
 | --- | --- | --- |
@@ -102,13 +102,13 @@
 | `sidecars/cockpit/lib/pools_recovery.mjs` | 532 | 7-day quota snapshot ledger and weekly rolling recovery estimation. |
 | `sidecars/cockpit/lib/reports.mjs` | 215 | Python report runner caching, TTL management, and single-flight locks. |
 | `sidecars/cockpit/lib/runner.mjs` | 121 | Subprocess runner, Python discovery, workspace URI decoding, and static asset registration. |
-| `sidecars/cockpit/lib/settings.mjs` | 259 | Settings normalization/clamping and JSON stores for settings and quota history. |
-| `sidecars/cockpit/main.mjs` | 196 | Sidecar HTTP API server wiring static assets, pools, and Python report services. |
+| `sidecars/cockpit/lib/settings.mjs` | 260 | Settings normalization/clamping and JSON stores for settings and quota history. |
+| `sidecars/cockpit/main.mjs` | 197 | Sidecar HTTP API server wiring static assets, pools, and Python report services. |
 | `sidecars/cockpit/package.json` | 5 | Node ESM package metadata for the cockpit sidecar. |
 | `sidecars/cockpit/pools_logic.mjs` | 21 | Backward-compatible facade re-exporting pool model and weekly recovery helpers. |
 | `sidecars/cockpit/sidecar.json` | 18 | Sidecar manifest declaring entrypoint and runtime metadata. |
 
-### Python Analyzers (`sidecars/cockpit/`) — 21 files, 7683 lines
+### Python Analyzers (`sidecars/cockpit/`) — 21 files, 7770 lines
 
 | File | Lines | Description |
 | --- | --- | --- |
@@ -120,9 +120,9 @@
 | `sidecars/cockpit/context_report.py` | 90 | CLI entrypoint and compatibility re-exports for `context_parser`. |
 | `sidecars/cockpit/flow_quota/__init__.py` | 257 | Subpackage facade re-exporting Flow quota constants, readers, sync, and report APIs. |
 | `sidecars/cockpit/flow_quota/accounts.py` | 112 | Repository file. |
-| `sidecars/cockpit/flow_quota/constants.py` | 433 | Flow video/image model specs, 4 daily pools, 10m WAF defaults, peak-hour check, and gflow binary lookup. |
-| `sidecars/cockpit/flow_quota/readers.py` | 576 | Read-only readers for Flow v2 ledger, `gflow.db`, single-flight/profile locks, and workspace video/image runs. |
-| `sidecars/cockpit/flow_quota/report.py` | 1630 | Flow 10m WAF wall, 0-credit image daily pools, 24h video rolling buckets, global/per-pool breakers, and report builder. |
+| `sidecars/cockpit/flow_quota/constants.py` | 439 | Flow video/image model specs, 4 daily pools, 10m WAF defaults, peak-hour check, and gflow binary lookup. |
+| `sidecars/cockpit/flow_quota/readers.py` | 580 | Read-only readers for Flow v2 ledger, `gflow.db`, single-flight/profile locks, and workspace video/image runs. |
+| `sidecars/cockpit/flow_quota/report.py` | 1707 | Flow 10m WAF wall, 0-credit image daily pools, 24h video rolling buckets, global/per-pool breakers, and report builder. |
 | `sidecars/cockpit/flow_quota/sync.py` | 235 | Manual live credit sync via `gflow` CLI with structlog filtering. |
 | `sidecars/cockpit/flow_report.py` | 151 | CLI entrypoint and compatibility re-exports for `flow_quota`. |
 | `sidecars/cockpit/image_quota/__init__.py` | 136 | Subpackage facade re-exporting image quota constants, scanner, schedules, and calibration. |
@@ -134,18 +134,18 @@
 | `sidecars/cockpit/pool_usage_report.py` | 384 | Read-only 7-day per-pool usage scanner over local conversation DBs. |
 | `sidecars/cockpit/quota_report.py` | 85 | CLI entrypoint and compatibility re-exports for `image_quota`. |
 
-### Tests (`tests/`) — 8 files, 3471 lines
+### Tests (`tests/`) — 8 files, 3498 lines
 
 | File | Lines | Description |
 | --- | --- | --- |
 | `tests/test_context_report.py` | 233 | Unit tests for context protobuf parsing and cache hit analytics. |
-| `tests/test_flow_report.py` | 848 | Unit tests for Flow rolling buckets, circuit breaker, and credit sync parsing. |
+| `tests/test_flow_report.py` | 870 | Unit tests for Flow rolling buckets, circuit breaker, and credit sync parsing. |
 | `tests/test_pool_usage_report.py` | 181 | Unit tests for 7d per-pool local usage aggregation. |
 | `tests/test_pools.mjs` | 343 | Node tests for pool model classification and weekly recovery math. |
 | `tests/test_project_index.py` | 54 | Drift guard verifying `PROJECT_INDEX.md` stays synchronized with the codebase. |
 | `tests/test_quota_report.py` | 849 | Unit tests for image quota scanning, schedules, calibration, and anchors. |
-| `tests/test_sidecar_routes.mjs` | 260 | Node tests for sidecar route wiring, settings, and report caching. |
-| `tests/test_web_assets.mjs` | 703 | Node tests for web asset collection, cache headers, and settings normalization. |
+| `tests/test_sidecar_routes.mjs` | 262 | Node tests for sidecar route wiring, settings, and report caching. |
+| `tests/test_web_assets.mjs` | 706 | Node tests for web asset collection, cache headers, and settings normalization. |
 
 ### Tooling & Metadata — 6 files, 812 lines
 
@@ -158,7 +158,7 @@
 | `plugin.json` | 21 | Antigravity plugin manifest describing name, version, and suggested prompts. |
 | `scripts/generate_index.py` | 603 | Automated `PROJECT_INDEX.md` generator and `--check` drift verifier. |
 
-**Total Tracked Source & Doc Files**: 57 files, 17239 lines (excluding `PROJECT_INDEX.md`).
+**Total Tracked Source & Doc Files**: 57 files, 17365 lines (excluding `PROJECT_INDEX.md`).
 
 ## 5. 符号级精确行号索引（自动提取）
 
@@ -184,13 +184,13 @@
 - **`sidecars/cockpit/flow_quota/__init__.py`** (257L): Subpackage facade / re-exports.
 - **`sidecars/cockpit/flow_quota/accounts.py`** (112L)
   - Symbols: `def find_accounts_config_path` (L13-L29), `def read_accounts_config` (L32-L42), `def resolve_gemini_relative_path` (L45-L50), `def default_label_from_notes` (L53-L55), `def discover_flow_accounts` (L58-L112)
-- **`sidecars/cockpit/flow_quota/constants.py`** (433L)
-  - Symbols: `def normalize_account_tier` (L200-L203), `def default_gflow_data_dir` (L270-L284), `def default_ledger_path` (L287-L293), `def default_global_lock_path` (L296-L304), `def is_peak_hours` (L307-L310), `def infer_image_quota_pool` (L313-L321), `def find_gflow_bin` (L324-L339), `def parse_iso_ts` (L342-L356), `def safe_float` (L359-L364), `def safe_int` (L367-L371), `def canonical_model_id` (L374-L388), `def model_label` (L391-L402), `def is_pid_alive` (L405-L433)
-  - Constants: `REPORT_VERSION` (L14), `CREDITS_CACHE_VERSION` (L15), `CREDITS_HISTORY_MAX` (L16), `WAF_WINDOW_SEC` (L18), `WAF_RECOVERY_SEC` (L19), `CHROME_LAUNCH_15M_SEC` (L20), `CROSS_MODAL_COOLDOWN_SEC` (L21), `CROSS_MODAL_RECOVERY_COOLDOWN_SEC` (L22), `CHAR_COOLDOWN_SEC` (L23), `CHAR_RECOVERY_COOLDOWN_SEC` (L24), `UPSCALE_POST_VIDEO_COOLDOWN_SEC` (L25), `DAEMON_IDLE_TIMEOUT_SEC` (L26), `DAEMON_PAGE_MAX_MINTS` (L27), `DAEMON_RECOVERY_PAGE_MAX_MINTS` (L28), `DAEMON_PAGE_MAX_AGE_SEC` (L29), `DAEMON_PAGE_IDLE_RECYCLE_SEC` (L30), `DAEMON_RECOVERY_PAGE_MAX_AGE_SEC` (L31), `HOUR_SEC` (L32), `DAY_SEC` (L33), `WEEK_SEC` (L34), `MONTH_SEC` (L35), `LOCK_STALE_SEC` (L36), `DEFAULT_MAX_RECAPTCHA_10M` (L39), `MAX_RECAPTCHA_HARD_CEILING` (L40), `RECOVERY_MAX_RECAPTCHA_10M` (L41), `PEAK_MAX_RECAPTCHA_10M` (L42), `DEFAULT_MAX_PER_HOUR` (L44), `RECOVERY_MAX_PER_HOUR` (L45), `DEFAULT_MAX_PER_DAY` (L46), `RECOVERY_MAX_PER_DAY` (L47), `DEFAULT_MAX_DAILY_CREDITS` (L48), `DEFAULT_MIN_REMAINING_CREDITS` (L49), `DEFAULT_MIN_GAP_SEC` (L50), `DEFAULT_IMAGE_MAX_PER_HOUR` (L52), `RECOVERY_IMAGE_MAX_PER_HOUR` (L53), `DEFAULT_IMAGE_S2S_MIN_SEC` (L54), `DEFAULT_IMAGE_S2S_MAX_SEC` (L55), `DEFAULT_IMAGE_S2S_RECOVERY_MIN_SEC` (L56), `DEFAULT_IMAGE_S2S_RECOVERY_MAX_SEC` (L57), `DEFAULT_IMAGE_FINISH_FLOOR_MIN_SEC` (L58), `DEFAULT_IMAGE_FINISH_FLOOR_MAX_SEC` (L59), `DEFAULT_IMAGE_FINISH_FLOOR_RECOVERY_MIN_SEC` (L60), `DEFAULT_IMAGE_FINISH_FLOOR_RECOVERY_MAX_SEC` (L61), `DEFAULT_IMAGE_MIN_GAP_SEC` (L64), `DEFAULT_IMAGE_PEAK_GAP_SEC` (L65), `DEFAULT_IMAGE_WAF_RECOVERY_GAP_SEC` (L66), `DEFAULT_IMAGE_S2S_GAP_SEC` (L67), `DEFAULT_IMAGE_S2S_PEAK_GAP_SEC` (L68), `DEFAULT_IMAGE_S2S_RECOVERY_GAP_SEC` (L69), `DEFAULT_IMAGE_FINISH_FLOOR_SEC` (L70), `DEFAULT_IMAGE_HEAT_REST_EVERY` (L73), `DEFAULT_PROJECT_ROTATE_TILES` (L74), `DEFAULT_PROJECT_ROTATE_SEGMENTS` (L75), `DEFAULT_MAX_CHROME_LAUNCHES_15M` (L78), `RECOVERY_MAX_CHROME_LAUNCHES_15M` (L79), `DEFAULT_MAX_CHROME_LAUNCHES_DAY` (L80), `RECOVERY_MAX_CHROME_LAUNCHES_DAY` (L81), `RECOVERY_MAX_CHROME_LAUNCHES_WINDOW` (L82), `WAF_PROBE_REQUIRED_OK` (L83), `VIDEO_MODELS` (L88), `IMAGE_MODELS` (L151), `_IMAGE_POOLS` (L158), `_TIER_CAPS` (L165), `IMAGE_QUOTA_POOLS_BY_TIER` (L189), `IMAGE_QUOTA_POOLS` (L197), `IMAGE_POOL_BY_ID` (L206), `IMAGE_MODEL_BY_ID` (L208), `IMAGE_MODEL_ALIAS_TO_ID` (L209), `MODEL_ALIAS_TO_ID` (L242), `MODEL_BY_ID` (L243), `VIDEO_ACTIONS` (L251), `VIDEO_GENERATION_ACTIONS` (L252), `VIDEO_SUBMIT_ACTIONS` (L253), `IMAGE_ACTIONS` (L254), `SYSTEM_ACTIONS` (L255), `ALL_FLOW_ACTIONS` (L256), `ALL_LEDGER_ACTIONS` (L257), `RECAPTCHA_ACTIONS` (L259), `LEDGER_COUNTED_ACTIONS` (L263), `WORKSPACE_SKIP_DIRS` (L264)
-- **`sidecars/cockpit/flow_quota/readers.py`** (576L)
-  - Symbols: `def read_default_profile_from_config` (L35-L44), `def inspect_profile_locks` (L47-L81), `def inspect_single_flight_lock` (L84-L122), `def _parse_ts_list` (L125-L133), `def inspect_shared_daemons` (L136-L232), `def read_ledger` (L235-L277), `def read_credits_cache` (L280-L306), `def save_credits_cache` (L309-L313), `def _open_sqlite_ro` (L316-L318), `def read_gflow_db` (L321-L417), `def _read_video_project_rotation` (L420-L446), `def scan_workspace_flow_runs` (L449-L576)
-- **`sidecars/cockpit/flow_quota/report.py`** (1630L)
-  - Symbols: `def build_rolling_buckets` (L93-L125), `def compute_breaker` (L128-L159), `def compute_upload_breaker` (L162-L183), `def compute_model_breakers` (L186-L208), `def merge_profiles` (L214-L262), `def _is_video_op` (L265-L268), `def _is_image_op` (L271-L274), `def _is_waf_error` (L277-L279), `def _event_tag` (L282-L308), `def _dedup_timestamps` (L311-L317), `def _build_single_account_state` (L320-L1398), `def _pool_id` (L1401-L1404), `def _build_credit_pools` (L1407-L1436), `def _build_image_pools` (L1439-L1462), `def build_report` (L1465-L1532), `def main` (L1535-L1630)
+- **`sidecars/cockpit/flow_quota/constants.py`** (439L)
+  - Symbols: `def normalize_account_tier` (L206-L209), `def default_gflow_data_dir` (L276-L290), `def default_ledger_path` (L293-L299), `def default_global_lock_path` (L302-L310), `def is_peak_hours` (L313-L316), `def infer_image_quota_pool` (L319-L327), `def find_gflow_bin` (L330-L345), `def parse_iso_ts` (L348-L362), `def safe_float` (L365-L370), `def safe_int` (L373-L377), `def canonical_model_id` (L380-L394), `def model_label` (L397-L408), `def is_pid_alive` (L411-L439)
+  - Constants: `REPORT_VERSION` (L14), `CREDITS_CACHE_VERSION` (L15), `CREDITS_HISTORY_MAX` (L16), `WAF_WINDOW_SEC` (L18), `WAF_RECOVERY_SEC` (L19), `WAF_RECOVERY_VIDEO_MIN_SEC` (L20), `WAF_RECOVERY_VIDEO_MIN_OK` (L21), `WAF_RECOVERY_IMAGE_MIN_SEC` (L22), `WAF_RECOVERY_IMAGE_MIN_OK` (L23), `WAF_RECOVERY_IDLE_EXPIRE_SEC` (L24), `WAF_TIER3_COOLDOWN_SEC` (L25), `CHROME_LAUNCH_15M_SEC` (L26), `CROSS_MODAL_COOLDOWN_SEC` (L27), `CROSS_MODAL_RECOVERY_COOLDOWN_SEC` (L28), `CHAR_COOLDOWN_SEC` (L29), `CHAR_RECOVERY_COOLDOWN_SEC` (L30), `UPSCALE_POST_VIDEO_COOLDOWN_SEC` (L31), `DAEMON_IDLE_TIMEOUT_SEC` (L32), `DAEMON_PAGE_MAX_MINTS` (L33), `DAEMON_RECOVERY_PAGE_MAX_MINTS` (L34), `DAEMON_PAGE_MAX_AGE_SEC` (L35), `DAEMON_PAGE_IDLE_RECYCLE_SEC` (L36), `DAEMON_RECOVERY_PAGE_MAX_AGE_SEC` (L37), `HOUR_SEC` (L38), `DAY_SEC` (L39), `WEEK_SEC` (L40), `MONTH_SEC` (L41), `LOCK_STALE_SEC` (L42), `DEFAULT_MAX_RECAPTCHA_10M` (L45), `MAX_RECAPTCHA_HARD_CEILING` (L46), `RECOVERY_MAX_RECAPTCHA_10M` (L47), `PEAK_MAX_RECAPTCHA_10M` (L48), `DEFAULT_MAX_PER_HOUR` (L50), `RECOVERY_MAX_PER_HOUR` (L51), `DEFAULT_MAX_PER_DAY` (L52), `RECOVERY_MAX_PER_DAY` (L53), `DEFAULT_MAX_DAILY_CREDITS` (L54), `DEFAULT_MIN_REMAINING_CREDITS` (L55), `DEFAULT_MIN_GAP_SEC` (L56), `DEFAULT_IMAGE_MAX_PER_HOUR` (L58), `RECOVERY_IMAGE_MAX_PER_HOUR` (L59), `DEFAULT_IMAGE_S2S_MIN_SEC` (L60), `DEFAULT_IMAGE_S2S_MAX_SEC` (L61), `DEFAULT_IMAGE_S2S_RECOVERY_MIN_SEC` (L62), `DEFAULT_IMAGE_S2S_RECOVERY_MAX_SEC` (L63), `DEFAULT_IMAGE_FINISH_FLOOR_MIN_SEC` (L64), `DEFAULT_IMAGE_FINISH_FLOOR_MAX_SEC` (L65), `DEFAULT_IMAGE_FINISH_FLOOR_RECOVERY_MIN_SEC` (L66), `DEFAULT_IMAGE_FINISH_FLOOR_RECOVERY_MAX_SEC` (L67), `DEFAULT_IMAGE_MIN_GAP_SEC` (L70), `DEFAULT_IMAGE_PEAK_GAP_SEC` (L71), `DEFAULT_IMAGE_WAF_RECOVERY_GAP_SEC` (L72), `DEFAULT_IMAGE_S2S_GAP_SEC` (L73), `DEFAULT_IMAGE_S2S_PEAK_GAP_SEC` (L74), `DEFAULT_IMAGE_S2S_RECOVERY_GAP_SEC` (L75), `DEFAULT_IMAGE_FINISH_FLOOR_SEC` (L76), `DEFAULT_IMAGE_HEAT_REST_EVERY` (L79), `DEFAULT_PROJECT_ROTATE_TILES` (L80), `DEFAULT_PROJECT_ROTATE_SEGMENTS` (L81), `DEFAULT_MAX_CHROME_LAUNCHES_15M` (L84), `RECOVERY_MAX_CHROME_LAUNCHES_15M` (L85), `DEFAULT_MAX_CHROME_LAUNCHES_DAY` (L86), `RECOVERY_MAX_CHROME_LAUNCHES_DAY` (L87), `RECOVERY_MAX_CHROME_LAUNCHES_WINDOW` (L88), `WAF_PROBE_REQUIRED_OK` (L89), `VIDEO_MODELS` (L94), `IMAGE_MODELS` (L157), `_IMAGE_POOLS` (L164), `_TIER_CAPS` (L171), `IMAGE_QUOTA_POOLS_BY_TIER` (L195), `IMAGE_QUOTA_POOLS` (L203), `IMAGE_POOL_BY_ID` (L212), `IMAGE_MODEL_BY_ID` (L214), `IMAGE_MODEL_ALIAS_TO_ID` (L215), `MODEL_ALIAS_TO_ID` (L248), `MODEL_BY_ID` (L249), `VIDEO_ACTIONS` (L257), `VIDEO_GENERATION_ACTIONS` (L258), `VIDEO_SUBMIT_ACTIONS` (L259), `IMAGE_ACTIONS` (L260), `SYSTEM_ACTIONS` (L261), `ALL_FLOW_ACTIONS` (L262), `ALL_LEDGER_ACTIONS` (L263), `RECAPTCHA_ACTIONS` (L265), `LEDGER_COUNTED_ACTIONS` (L269), `WORKSPACE_SKIP_DIRS` (L270)
+- **`sidecars/cockpit/flow_quota/readers.py`** (580L)
+  - Symbols: `def read_default_profile_from_config` (L35-L44), `def inspect_profile_locks` (L47-L81), `def inspect_single_flight_lock` (L84-L122), `def _parse_ts_list` (L125-L133), `def inspect_shared_daemons` (L136-L232), `def read_ledger` (L235-L281), `def read_credits_cache` (L284-L310), `def save_credits_cache` (L313-L317), `def _open_sqlite_ro` (L320-L322), `def read_gflow_db` (L325-L421), `def _read_video_project_rotation` (L424-L450), `def scan_workspace_flow_runs` (L453-L580)
+- **`sidecars/cockpit/flow_quota/report.py`** (1707L)
+  - Symbols: `def build_rolling_buckets` (L98-L130), `def compute_breaker` (L133-L167), `def compute_upload_breaker` (L170-L191), `def compute_model_breakers` (L194-L216), `def merge_profiles` (L222-L270), `def _is_video_op` (L273-L276), `def _is_image_op` (L279-L282), `def _is_waf_error` (L285-L287), `def _event_tag` (L290-L316), `def _dedup_timestamps` (L319-L325), `def _build_single_account_state` (L328-L1475), `def _pool_id` (L1478-L1481), `def _build_credit_pools` (L1484-L1513), `def _build_image_pools` (L1516-L1539), `def build_report` (L1542-L1609), `def main` (L1612-L1707)
 - **`sidecars/cockpit/flow_quota/sync.py`** (235L)
   - Symbols: `def _resolve_gflow_bin` (L24-L29), `def _is_structlog_dict` (L32-L38), `def parse_gflow_json_stdout` (L41-L68), `def _extract_profiles_from_credits_payload` (L71-L116), `def _store_snapshot` (L119-L157), `def sync_live_credits` (L160-L235)
 - **`sidecars/cockpit/flow_report.py`** (151L): CLI wrapper / compatibility re-exports.
@@ -227,10 +227,10 @@
 - **`sidecars/cockpit/lib/runner.mjs`** (121L)
   - Functions: `export function runCommand` (L21), `export async function findPython` (L38), `export function workspacePath` (L54), `export function fileStamp` (L62), `export function collectWebAssets` (L71), `export function registerWebAssets` (L104)
   - Exports: `export const CONTENT_TYPES` (L12)
-- **`sidecars/cockpit/lib/settings.mjs`** (259L)
-  - Functions: `export function clampInt` (L33), `export function migrateLegacyFlowDefaults` (L39), `function normalizeFlowAccountMeta` (L70), `export function normalizeSettings` (L90), `export function createSettingsStore` (L169), `export function createQuotaHistoryStore` (L223)
+- **`sidecars/cockpit/lib/settings.mjs`** (260L)
+  - Functions: `export function clampInt` (L33), `export function migrateLegacyFlowDefaults` (L39), `function normalizeFlowAccountMeta` (L71), `export function normalizeSettings` (L91), `export function createSettingsStore` (L170), `export function createQuotaHistoryStore` (L224)
   - Exports: `export const FLOW_POLICY_VERSION` (L13), `export const DEFAULT_SETTINGS` (L15)
-- **`sidecars/cockpit/main.mjs`** (196L): Sidecar bootstrap & HTTP API routes: `GET /api/dashboard` (L88), `POST /api/settings` (L114), `POST /api/flow/sync-credits` (L136), `POST /api/calibration/pin` (L154), `POST /api/calibration/reset` (L174), `GET /api/report` (L186)
+- **`sidecars/cockpit/main.mjs`** (197L): Sidecar bootstrap & HTTP API routes: `GET /api/dashboard` (L89), `POST /api/settings` (L115), `POST /api/flow/sync-credits` (L137), `POST /api/calibration/pin` (L155), `POST /api/calibration/reset` (L175), `GET /api/report` (L187)
 - **`sidecars/cockpit/pools_logic.mjs`** (21L): Backward-compatible re-export facade.
 - **`sidecars/cockpit/web/js/actions.js`** (213L)
   - Functions: `function setActionsCallbacks` (L8), `async function copyText` (L12), `async function saveSettings` (L32), `async function saveFlowSettings` (L63), `async function syncFlowCredits` (L88), `async function pinPeak` (L121), `async function resetCalibration` (L150), `async function refresh` (L173)
@@ -241,8 +241,8 @@
   - Exports: `const nowSec` (L6), `const esc` (L7)
 - **`sidecars/cockpit/web/js/render-context.js`** (338L)
   - Functions: `function fmtStepInt` (L8), `function cacheStatusMeta` (L12), `function cacheTurnStatusLabel` (L30), `function renderCacheOverviewStrip` (L40), `function renderCacheCard` (L68), `function renderStepsOverviewStrip` (L141), `function renderStepsCard` (L176), `function renderFileList` (L226), `function renderContext` (L238)
-- **`sidecars/cockpit/web/js/render-flow.js`** (682L)
-  - Functions: `function flowStatusMeta` (L8), `function sessionModeBadge` (L20), `function modalityLabel` (L30), `function renderFlowOverviewCard` (L36), `function renderFlowSchedule` (L179), `function accountKey` (L196), `function accountRows` (L200), `function poolName` (L213), `function memberUsage` (L217), `function imageGroupCard` (L221), `function creditGroupCard` (L230), `function accountSettings` (L236), `function renderFlow` (L248), `function renderFlowDetail` (L270), `function renderFlowActivity` (L588)
+- **`sidecars/cockpit/web/js/render-flow.js`** (692L)
+  - Functions: `function flowStatusMeta` (L8), `function sessionModeBadge` (L20), `function modalityLabel` (L30), `function renderFlowOverviewCard` (L36), `function renderFlowSchedule` (L183), `function accountKey` (L200), `function accountRows` (L204), `function poolName` (L217), `function memberUsage` (L221), `function imageGroupCard` (L225), `function creditGroupCard` (L234), `function accountSettings` (L240), `function renderFlow` (L252), `function renderFlowDetail` (L274), `function renderFlowActivity` (L598)
 - **`sidecars/cockpit/web/js/render-header.js`** (94L)
   - Functions: `function updateHeader` (L8)
 - **`sidecars/cockpit/web/js/render-image.js`** (455L)
