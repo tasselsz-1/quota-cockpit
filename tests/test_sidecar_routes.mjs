@@ -151,7 +151,7 @@ test('migrateLegacyFlowDefaults upgrades exact v1 and v2 defaults while preservi
   assert.equal(upgradedV1.flowPolicyVersion, FLOW_POLICY_VERSION);
   assert.equal(upgradedV1.flowMaxRecaptcha10m, 8);
   assert.equal(upgradedV1.flowMaxPerHour, 12);
-  assert.equal(upgradedV1.flowMaxPerDay, 60);
+  assert.equal(upgradedV1.flowMaxPerDay, 0);
   assert.equal(upgradedV1.flowImageMaxPerHour, 24);
   assert.equal(upgradedV1.flowMaxDailyCredits, 0);
   assert.equal(upgradedV1.flowTier, 'paid');
@@ -168,7 +168,7 @@ test('migrateLegacyFlowDefaults upgrades exact v1 and v2 defaults while preservi
   const upgradedV2 = normalizeSettings(migrateLegacyFlowDefaults(legacyV2), DEFAULT_SETTINGS);
   assert.equal(upgradedV2.flowPolicyVersion, FLOW_POLICY_VERSION);
   assert.equal(upgradedV2.flowMaxPerHour, 12);
-  assert.equal(upgradedV2.flowMaxPerDay, 60);
+  assert.equal(upgradedV2.flowMaxPerDay, 0);
   assert.equal(upgradedV2.flowImageMaxPerHour, 24);
   assert.equal(upgradedV2.flowMaxDailyCredits, 0);
   assert.equal(upgradedV2.flowTier, 'paid');
@@ -218,11 +218,17 @@ test('workspacePath decodes Windows file:/// URIs cleanly', () => {
 test('v4 account metadata keeps valid overrides and v3 custom thresholds', () => {
   const raw = JSON.parse('{"sample":{"tier":"pro","label":"  Peer  ","familyGroup":"  Group  ","shareCredits":false,"shareImagePools":true,"proxy":"private"},"__proto__":{"tier":"free"},"bad/path":{}}');
   const s = normalizeSettings(migrateLegacyFlowDefaults({
-    flowPolicyVersion: 3, flowMaxPerHour: 0, flowMaxPerDay: 36, flowMaxDailyCredits: 600, flowAccountMeta: raw,
+    flowPolicyVersion: 3, flowMaxPerHour: 0, flowMaxPerDay: 60, flowMaxDailyCredits: 600, flowAccountMeta: raw,
   }));
-  assert.equal(s.flowPolicyVersion, 5);
+  assert.equal(s.flowPolicyVersion, 6);
   assert.equal(s.flowMaxPerHour, 0);
+  assert.equal(s.flowMaxPerDay, 0);
   assert.equal(s.flowMaxDailyCredits, 0);
+  const sCustomDay = normalizeSettings(migrateLegacyFlowDefaults({
+    flowPolicyVersion: 5, flowMaxPerDay: 45,
+  }));
+  assert.equal(sCustomDay.flowPolicyVersion, 6);
+  assert.equal(sCustomDay.flowMaxPerDay, 45);
   assert.deepEqual(s.flowAccountMeta, { sample: { tier: 'pro', label: 'Peer', familyGroup: 'Group', shareCredits: false, shareImagePools: true } });
   assert.deepEqual(normalizeSettings({ softCap: 40 }, s).flowAccountMeta, s.flowAccountMeta);
   assert.deepEqual(normalizeSettings({ flowAccountMeta: {} }, s).flowAccountMeta, {});

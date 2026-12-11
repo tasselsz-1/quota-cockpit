@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { dirname } from 'node:path';
 
-export const FLOW_POLICY_VERSION = 5;
+export const FLOW_POLICY_VERSION = 6;
 
 export const DEFAULT_SETTINGS = {
   softCap: 54,
@@ -21,7 +21,7 @@ export const DEFAULT_SETTINGS = {
   flowPolicyVersion: FLOW_POLICY_VERSION,
   flowMaxRecaptcha10m: 8,
   flowMaxPerHour: 12,
-  flowMaxPerDay: 60,
+  flowMaxPerDay: 0,
   flowImageMaxPerHour: 24,
   flowMaxDailyCredits: 0,
   flowMinCredits: 100,
@@ -62,6 +62,7 @@ export function migrateLegacyFlowDefaults(raw) {
   return {
     ...raw,
     flowPolicyVersion: FLOW_POLICY_VERSION,
+    flowMaxPerDay: Number(day) === 60 ? DEFAULT_SETTINGS.flowMaxPerDay : (day ?? DEFAULT_SETTINGS.flowMaxPerDay),
     flowImageMaxPerHour: raw.flowImageMaxPerHour ?? raw.flow_image_max_per_hour ?? DEFAULT_SETTINGS.flowImageMaxPerHour,
     flowMaxDailyCredits: Number(cr) === 600 ? DEFAULT_SETTINGS.flowMaxDailyCredits : (cr ?? DEFAULT_SETTINGS.flowMaxDailyCredits),
     flowTier: raw.flowTier ?? raw.flow_tier ?? DEFAULT_SETTINGS.flowTier,
@@ -115,13 +116,13 @@ export function normalizeSettings(raw, base = DEFAULT_SETTINGS) {
     200,
     b.flowMaxPerHour ?? DEFAULT_SETTINGS.flowMaxPerHour,
   );
-  const minFlowDay = Math.max(1, flowMaxPerHour);
-  const flowMaxPerDay = clampInt(
+  const rawFlowDay = clampInt(
     obj.flowMaxPerDay ?? obj.flow_max_per_day,
-    minFlowDay,
+    0,
     1000,
-    Math.max(minFlowDay, b.flowMaxPerDay ?? DEFAULT_SETTINGS.flowMaxPerDay),
+    b.flowMaxPerDay ?? DEFAULT_SETTINGS.flowMaxPerDay,
   );
+  const flowMaxPerDay = rawFlowDay > 0 ? Math.max(flowMaxPerHour, rawFlowDay) : 0;
   const flowImageMaxPerHour = clampInt(
     obj.flowImageMaxPerHour ?? obj.flow_image_max_per_hour,
     0,

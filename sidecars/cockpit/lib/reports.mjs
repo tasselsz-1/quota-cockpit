@@ -115,7 +115,7 @@ export function createReportsService({
       '--credits-cache', flowCreditsCachePath,
       '--max-recaptcha-10m', String(s.flowMaxRecaptcha10m ?? 8),
       '--max-per-hour', String(s.flowMaxPerHour ?? 12),
-      '--max-per-day', String(s.flowMaxPerDay ?? 60),
+      '--max-per-day', String(s.flowMaxPerDay ?? 0),
       '--image-max-per-hour', String(s.flowImageMaxPerHour ?? 24),
       '--max-daily-credits', String(s.flowMaxDailyCredits ?? 0),
       '--min-remaining-credits', String(s.flowMinCredits ?? 100),
@@ -130,7 +130,7 @@ export function createReportsService({
 
   function flowCacheKey(workspace) {
     const s = getSettings();
-    return `${workspace}|${s.flowMaxRecaptcha10m ?? 8}|${s.flowMaxPerHour ?? 12}|${s.flowMaxPerDay ?? 60}|${s.flowImageMaxPerHour ?? 24}|${s.flowMaxDailyCredits ?? 0}|${s.flowMinCredits ?? 100}|${s.flowMinGapSec ?? 35}|${s.flowTier ?? 'paid'}|${JSON.stringify(s.flowAccountMeta || {})}`;
+    return `${workspace}|${s.flowMaxRecaptcha10m ?? 8}|${s.flowMaxPerHour ?? 12}|${s.flowMaxPerDay ?? 0}|${s.flowImageMaxPerHour ?? 24}|${s.flowMaxDailyCredits ?? 0}|${s.flowMinCredits ?? 100}|${s.flowMinGapSec ?? 35}|${s.flowTier ?? 'paid'}|${JSON.stringify(s.flowAccountMeta || {})}`;
   }
 
   async function getFlowQuotaReport(workspaceUri, force = false) {

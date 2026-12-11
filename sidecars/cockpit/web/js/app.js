@@ -138,7 +138,7 @@
       saveFlowSettings({
         flowMaxRecaptcha10m: 8,
         flowMaxPerHour: 12,
-        flowMaxPerDay: 60,
+        flowMaxPerDay: 0,
         flowImageMaxPerHour: 24,
         flowMaxDailyCredits: 0,
         flowMinCredits: 100,
@@ -227,7 +227,8 @@
       };
       const flowMaxRecaptcha10m = Math.max(1, Math.min(10, parseNum(flowForm.elements.flowMaxRecaptcha10m, 8)));
       const flowMaxPerHour = Math.max(0, Math.min(200, parseNum(flowForm.elements.flowMaxPerHour, 12)));
-      const flowMaxPerDay = Math.max(Math.max(1, flowMaxPerHour), parseNum(flowForm.elements.flowMaxPerDay, 60));
+      const rawFlowDay = Math.max(0, Math.min(1000, parseNum(flowForm.elements.flowMaxPerDay, 0)));
+      const flowMaxPerDay = rawFlowDay > 0 ? Math.max(flowMaxPerHour, rawFlowDay) : 0;
       const flowImageMaxPerHour = Math.max(0, Math.min(200, parseNum(flowForm.elements.flowImageMaxPerHour, 24)));
       const flowMaxDailyCredits = Math.max(0, parseNum(flowForm.elements.flowMaxDailyCredits, 0));
       const flowMinCredits = Math.max(0, parseNum(flowForm.elements.flowMinCredits, 100));

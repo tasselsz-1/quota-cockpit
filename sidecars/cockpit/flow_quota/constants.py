@@ -49,8 +49,8 @@ PEAK_MAX_RECAPTCHA_10M = 6  # Only applied when apply_peak_slowdown=True (free t
 
 DEFAULT_MAX_PER_HOUR = 12
 RECOVERY_MAX_PER_HOUR = 6
-DEFAULT_MAX_PER_DAY = 60
-RECOVERY_MAX_PER_DAY = 24
+DEFAULT_MAX_PER_DAY = 0  # Google Flow has no daily video count cap (short-term memory only); 0 disables the optional guard
+RECOVERY_MAX_PER_DAY = 0  # Recovery relies on dual-gate + short-term caps (10m<=6, 1h<=6), no daily count cap
 DEFAULT_MAX_DAILY_CREDITS = 0.0  # Google Flow has no daily credit cap; 0 disables the optional cap
 DEFAULT_MIN_REMAINING_CREDITS = 100.0
 DEFAULT_MIN_GAP_SEC = 35.0
@@ -84,6 +84,7 @@ DEFAULT_PROJECT_ROTATE_SEGMENTS = 0
 DEFAULT_MAX_CHROME_LAUNCHES_15M = 2
 RECOVERY_MAX_CHROME_LAUNCHES_15M = 1
 DEFAULT_MAX_CHROME_LAUNCHES_DAY = 8
+CHROME_LAUNCH_OVERNIGHT_REST_SEC = 27000.0
 RECOVERY_MAX_CHROME_LAUNCHES_DAY = 8
 RECOVERY_MAX_CHROME_LAUNCHES_WINDOW = 2
 WAF_PROBE_REQUIRED_OK = 2

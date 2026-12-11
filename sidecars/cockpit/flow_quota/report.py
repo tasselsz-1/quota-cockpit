@@ -17,6 +17,7 @@ from .constants import (
     CHAR_COOLDOWN_SEC,
     CHAR_RECOVERY_COOLDOWN_SEC,
     CHROME_LAUNCH_15M_SEC,
+    CHROME_LAUNCH_OVERNIGHT_REST_SEC,
     CROSS_MODAL_COOLDOWN_SEC,
     DAEMON_PAGE_MAX_AGE_SEC,
     DAEMON_PAGE_MAX_MINTS,
@@ -728,7 +729,7 @@ def _build_single_account_state(
     )
     effective_max_per_day = (
         min(max_per_day, RECOVERY_MAX_PER_DAY)
-        if recent_waf_recovery
+        if (max_per_day > 0 and RECOVERY_MAX_PER_DAY > 0 and recent_waf_recovery)
         else max_per_day
     )
 
@@ -832,17 +833,51 @@ def _build_single_account_state(
         else 0
     )
 
-    # Chrome cold-launch hard gate (2/15m & 8/day; recovery 1/15m and two additional launches per recovery window; reusing shared warm daemon costs 0)
+    # Chrome cold-launch hard gate (2/15m & 8/day; recovery 1/15m and two launches per rolling recovery window; reusing shared warm daemon costs 0)
     eff_chrome_15m_cap = (
         min(max_chrome_launches_15m, RECOVERY_MAX_CHROME_LAUNCHES_15M)
         if recent_waf_recovery
         else max_chrome_launches_15m
     )
     eff_chrome_day_cap = max_chrome_launches_day
-    used_recovery_window = sum(recovery_anchor_ts <= e["ts"] <= now_ts for e in chrome_launch_events) if recent_waf_recovery else 0
+    rec_chrome_win_sec = float(req_dur_sec) if req_dur_sec > 0 else float(WAF_RECOVERY_IMAGE_MIN_SEC)
+    rec_chrome_base = last_waf_ts if last_waf_ts > 0.0 else recovery_anchor_ts
+    rec_chrome_lower = max(rec_chrome_base, now_ts - rec_chrome_win_sec)
+    rec_chrome_events = (
+        [e for e in chrome_launch_events if rec_chrome_lower < e["ts"] <= now_ts]
+        if recent_waf_recovery
+        else []
+    )
+    used_recovery_window = len(rec_chrome_events)
     recovery_launch_blocked = recent_waf_recovery and used_recovery_window >= RECOVERY_MAX_CHROME_LAUNCHES_WINDOW
+    recovery_chrome_wait = 0
+    if recovery_launch_blocked:
+        oldest_blocking_ts = sorted(e["ts"] for e in rec_chrome_events)[-RECOVERY_MAX_CHROME_LAUNCHES_WINDOW]
+        recovery_chrome_wait = max(0, int(math.ceil(oldest_blocking_ts + rec_chrome_win_sec - now_ts)))
     chrome_15m_events = [e for e in chrome_launch_events if e["ts"] >= now_ts - CHROME_LAUNCH_15M_SEC]
-    chrome_day_events = [e for e in chrome_launch_events if e["ts"] >= now_ts - DAY_SEC]
+    chrome_day_lower = now_ts - DAY_SEC
+    chrome_overnight_reset_applied = False
+    if (
+        CHROME_LAUNCH_OVERNIGHT_REST_SEC > 0.0
+        and not recent_waf_recovery
+        and not breaker["open"]
+        and waf_hits_24h <= 0
+    ):
+        act_points = sorted(
+            {
+                float(e["ts"])
+                for e in (*ledger_events, *chrome_launch_events)
+                if now_ts - DAY_SEC < float(e["ts"]) <= now_ts
+            }
+        )
+        if act_points:
+            act_points.append(now_ts)
+            for idx in range(len(act_points) - 1, 0, -1):
+                if act_points[idx] - act_points[idx - 1] >= CHROME_LAUNCH_OVERNIGHT_REST_SEC:
+                    chrome_day_lower = max(chrome_day_lower, act_points[idx - 1])
+                    chrome_overnight_reset_applied = True
+                    break
+    chrome_day_events = [e for e in chrome_launch_events if chrome_day_lower < e["ts"] <= now_ts]
     chrome_15m_used = len(chrome_15m_events)
     chrome_day_used = len(chrome_day_events)
     chrome_15m_pct = round((chrome_15m_used / eff_chrome_15m_cap) * 100.0, 1) if eff_chrome_15m_cap > 0 else 0.0
@@ -886,8 +921,11 @@ def _build_single_account_state(
         "next_recover_day_ts": chrome_day_next_ts,
         "wait_day_sec": chrome_day_wait,
         "blocked": chrome_launch_blocked,
-        "wait_sec": max(chrome_15m_wait, chrome_day_wait, waf_recovery_remaining_sec if recovery_launch_blocked else 0),
+        "wait_sec": max(chrome_15m_wait, chrome_day_wait, recovery_chrome_wait),
         "daemon_reused_24h": daemon_reused_24h,
+        "overnight_rest_sec": CHROME_LAUNCH_OVERNIGHT_REST_SEC,
+        "overnight_reset_applied": chrome_overnight_reset_applied,
+        "day_window_start_ts": round(chrome_day_lower, 3),
     }
 
     # Shared warm Chrome daemon inspection (read-only)
@@ -1234,7 +1272,7 @@ def _build_single_account_state(
     elif (
         (hour_enabled and hour_used >= effective_max_per_hour)
         or (image_hour_enabled and image_hour_used >= effective_image_max_per_hour)
-        or day_used >= effective_max_per_day
+        or (effective_max_per_day > 0 and day_used >= effective_max_per_day)
         or (max_daily_credits > 0 and day_credits_used >= max_daily_credits)
     ):
         health = "critical"
@@ -1403,7 +1441,7 @@ def _build_single_account_state(
             "day_character_used": day_character_used,
             "day_limit": effective_max_per_day,
             "day_configured_limit": max_per_day,
-            "day_remaining": max(0, effective_max_per_day - day_used),
+            "day_remaining": max(0, effective_max_per_day - day_used) if effective_max_per_day > 0 else None,
             "day_pct": day_pct,
             "day_credits_used": day_credits_used,
             "day_credits_limit": max_daily_credits,
@@ -1667,7 +1705,7 @@ def main(argv: list[str] | None = None) -> int:
         credits_cache_path=cache_path,
         workspace=args.workspace,
         max_per_hour=max(0, args.max_per_hour),
-        max_per_day=max(1, args.max_per_day),
+        max_per_day=max(0, args.max_per_day),
         image_max_per_hour=max(0, args.image_max_per_hour),
         max_daily_credits=max(0.0, args.max_daily_credits),
         min_remaining_credits=max(0.0, args.min_remaining_credits),

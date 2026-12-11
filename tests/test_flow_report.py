@@ -328,7 +328,8 @@ class TestFlowReport(unittest.TestCase):
             self.assertEqual(rep["rolling"]["hour_used"], 2)
             self.assertEqual(rep["rolling"]["hour_limit"], 12)
             self.assertEqual(rep["rolling"]["day_used"], 3)
-            self.assertEqual(rep["rolling"]["day_limit"], 60)
+            self.assertEqual(rep["rolling"]["day_limit"], 0)
+            self.assertIsNone(rep["rolling"]["day_remaining"])
             self.assertEqual(rep["rolling"]["day_credits_used"], 30.0)
             self.assertEqual(rep["rolling"]["db_video_24h"], 4)
             self.assertEqual(rep["rolling"]["untracked_db_24h"], 1)
@@ -535,11 +536,11 @@ class TestFlowReport(unittest.TestCase):
             )
             self.assertEqual(rep["version"], 4)
             self.assertEqual(rep["health"], "ok")
-            # V2 evidence-based defaults: video 12/h & 60/day, image 24/h, 10m WAF 8
+            # V2 evidence-based defaults: video 12/h (no daily count cap), image 24/h, 10m WAF 8
             self.assertTrue(rep["rolling"]["hour_enabled"])
             self.assertEqual(rep["rolling"]["hour_limit"], 12)
             self.assertEqual(rep["rolling"]["hour_used"], 6)
-            self.assertEqual(rep["rolling"]["day_limit"], 60)
+            self.assertEqual(rep["rolling"]["day_limit"], 0)
             self.assertEqual(rep["rolling"]["day_used"], 6)  # character excluded from video count
             self.assertEqual(rep["rolling"]["day_character_used"], 1)
             self.assertTrue(rep["rolling"]["image_hour_enabled"])
@@ -631,7 +632,7 @@ class TestFlowReport(unittest.TestCase):
             self.assertEqual(rep_rec["rolling"]["waf_recovery_required_ok"], 15)
             self.assertEqual(rep_rec["rolling"]["waf_effective_limit"], 6)
             self.assertEqual(rep_rec["rolling"]["hour_limit"], 6)
-            self.assertEqual(rep_rec["rolling"]["day_limit"], 24)
+            self.assertEqual(rep_rec["rolling"]["day_limit"], 0)
             self.assertEqual(rep_rec["rolling"]["image_hour_limit"], 15)
             self.assertEqual(rep_rec["rolling"]["cross_modal_cooldown_sec"], 1800)
             self.assertEqual(rep_rec["chrome_launches"]["limit_15m"], 1)
@@ -670,7 +671,7 @@ class TestFlowReport(unittest.TestCase):
             self.assertTrue(rep_after["rolling"]["waf_graduated"])
             self.assertEqual(rep_after["rolling"]["waf_effective_limit"], 8)
             self.assertEqual(rep_after["rolling"]["hour_limit"], 12)
-            self.assertEqual(rep_after["rolling"]["day_limit"], 60)
+            self.assertEqual(rep_after["rolling"]["day_limit"], 0)
             self.assertEqual(rep_after["rolling"]["image_hour_limit"], 24)
 
             # 4. Explicit max_per_hour=5 enforces hourly critical
@@ -864,6 +865,41 @@ class TestFlowReport(unittest.TestCase):
             self.assertEqual(by_kind["image"]["project_rotation"]["used"], 76)
             self.assertEqual(by_kind["image"]["project_rotation"]["limit"], 0)
             self.assertEqual(by_kind["image"]["project_rotation"]["project_count"], 2)
+
+    def test_recovery_chrome_launch_rolling_window_prevents_deadlock(self) -> None:
+        now = 1_800_020_000.0
+        waf_ts = now - 15000.0
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            ledger_path = tdir / "gflow_traffic_ledger.json"
+            cache_path = tdir / "cache.json"
+            events = [
+                {"ts": waf_ts + 100.0, "action": "chrome_launch", "chrome_launch": True, "chrome_launch_id": "rec-1", "session_mode": "daemon_init", "outcome": "OK", "exit_code": 0},
+                {"ts": waf_ts + 3000.0, "action": "chrome_launch", "chrome_launch": True, "chrome_launch_id": "rec-2", "session_mode": "daemon_init", "outcome": "OK", "exit_code": 0},
+            ] + [
+                {"ts": waf_ts + 200.0 + k * 700.0, "action": "i2v", "credits": 10.0, "outcome": "OK", "exit_code": 0, "recaptcha_tokens": 1, "chrome_launch": False, "session_mode": "daemon_reused"}
+                for k in range(7)
+            ]
+            ledger_path.write_text(json.dumps({
+                "version": 2,
+                "breaker": {"active": False},
+                "last_waf_ts": waf_ts,
+                "events": events,
+            }), encoding="utf-8")
+
+            # Inside 90m rolling window of rec-1 (waf_ts+100 + 5400 = waf_ts+5500): blocked with exact 500s wait
+            rep_inside = fr.build_report(ledger_path, tdir / "nogflow", cache_path, now=waf_ts + 5000.0)
+            self.assertTrue(rep_inside["rolling"]["recent_waf_recovery"])
+            self.assertEqual(rep_inside["chrome_launches"]["used_recovery_window"], 2)
+            self.assertTrue(rep_inside["chrome_launches"]["blocked"])
+            self.assertEqual(rep_inside["chrome_launches"]["wait_sec"], 500)
+
+            # After rec-1 slides out of 90m rolling window: unblocked (1/2) while still in recovery (7/8)
+            rep_after = fr.build_report(ledger_path, tdir / "nogflow", cache_path, now=waf_ts + 6000.0)
+            self.assertTrue(rep_after["rolling"]["recent_waf_recovery"])
+            self.assertEqual(rep_after["chrome_launches"]["used_recovery_window"], 1)
+            self.assertFalse(rep_after["chrome_launches"]["blocked"])
+            self.assertEqual(rep_after["chrome_launches"]["wait_sec"], 0)
 
 
 if __name__ == "__main__":
