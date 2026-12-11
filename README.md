@@ -1,8 +1,35 @@
-# 配额与上下文 (`quota-cockpit`)
+# Quota & Context Cockpit (`quota-cockpit`) · 配额与上下文
 
-> Antigravity 2.0 侧边栏四合一实时监控插件（Sidecar AUX Pane）——零模型 Token 消耗、零外部 npm 依赖、严格只读本地数据。
+**[English Documentation (`README_EN.md`)](./README_EN.md)** · **简体中文** · [Project Index](./PROJECT_INDEX.md) · [Releases](https://github.com/tasselsz-1/quota-cockpit/releases)
+
+> A zero-token, zero-dependency **Antigravity 2.0** Sidecar AUX Pane plugin combining **5h & 7d Rolling Image Generation Quota**, **Dual Model Quota Pools (5h + Weekly Rolling Recovery Forecast)**, **Exact Conversation Context & Prompt Cache Analytics**, and **Google Flow V2.1 Multi-Account Cross-Modal (Video + 5 Zero-Credit Image/Upscale Pools incl. Nano Banana 3) & WAF Monitor** in one strictly local, read-only dashboard.
 >
-> A zero-token, zero-dependency Antigravity 2.0 side-pane plugin combining **5h & 7d Rolling Image Generation Quota**, **Dual Model Quota Pools (5h + Weekly Rolling Recovery Forecast)**, **Exact Conversation Context & Prompt Cache Hit Analytics**, and **Google Flow V2.1 Multi-Account Cross-Modal (Video + 5 Zero-Credit Image/Upscale Pools incl. Nano Banana 3) & WAF Monitor** in one dashboard.
+> Antigravity 2.0 侧边栏四合一实时监控插件（Sidecar AUX Pane）——零模型 Token 消耗、零外部 npm/pip 依赖、严格只读本地数据。
+
+---
+
+## English Quick Overview
+
+> For full English documentation (feature matrix, Nano Banana 3 / Flow V2.1 pool table, privacy guarantees, and test commands), see **[`README_EN.md`](./README_EN.md)**.
+
+- **Core Value (4-in-1 Local Observability)**:
+  1. **Image Generation Quota** — Incremental read-only (`?mode=ro`) scanner over local Antigravity conversation SQLite DBs with 5h & 7d rolling recovery timelines, official `gemini-3.1-flash-image` token/reference-image accounting, 30-day self-learning safe/429 calibration, and one-click peak pinning.
+  2. **Dual Model Quota Pools** — Real-time 5h & weekly remaining capacity for Pool A (Google Gemini) and Pool B (Claude / third-party) via local Language Server RPC, plus dual-source 7-day weekly rolling recovery predictions and cross-pool switching hints.
+  3. **Exact Context, Prompt Cache & Step Analytics** — Native protobuf `/context` token breakdown, 100-dot occupancy grid, per-turn prompt cache hit rate & real cache-rebuild telemetry, and post-`/compact` vs. session step counts.
+  4. **Google Flow V2.1 Multi-Account & WAF Monitor** — Dynamic multi-account monitoring with optional family-group shared credits & image pools, strictly isolated per-account 10m WAF / 3-tier 403 silence / dual-gate recovery states, 5 zero-credit image/upscale daily pools (including Nano Banana 3), and uncapped 24h video defaults aligned with Flow's short-term WAF memory.
+- **Quick Install** (requires Antigravity 2.0, Node.js 18+, Python 3.10+ stdlib only):
+  ```bash
+  # macOS / Linux
+  git clone https://github.com/tasselsz-1/quota-cockpit.git "$HOME/.gemini/config/plugins/quota-cockpit"
+  ```
+  ```powershell
+  # Windows (PowerShell)
+  git clone https://github.com/tasselsz-1/quota-cockpit.git "$env:USERPROFILE\.gemini\config\plugins\quota-cockpit"
+  ```
+  Enable **quota-cockpit** in Antigravity **Customizations / Plugins** and open the side pane.
+- **Architecture**: Native Antigravity local loopback Sidecar (`sidecars/cockpit/main.mjs` + `lib/*.mjs`) serving a zero-bundler modular UI (`web/js/*.js`) and invoking read-only Python stdlib analyzers (`image_quota/`, `flow_quota/`, `context_parser/`, `pool_usage_report.py`). Zero model tokens, zero external dependencies, zero data uploads, verified by automated Node/Python unit tests and [`PROJECT_INDEX.md`](./PROJECT_INDEX.md).
+
+---
 
 > **快速开发与排查导航**：本项目已完成全量模块化拆分，请优先查阅 [`PROJECT_INDEX.md`](./PROJECT_INDEX.md)（按改动意图秒定位到对应小文件与函数行号，无需通读整文件；改动后运行 `python scripts/generate_index.py` 刷新索引）。
 
@@ -83,7 +110,8 @@ cd ~/.gemini/config/plugins/quota-cockpit && git pull
 ```text
 quota-cockpit/
 ├── plugin.json                  # Antigravity 插件清单
-├── README.md
+├── README.md                    # 双语概览与中文完整文档
+├── README_EN.md                 # 英文完整文档（Full English README）
 ├── PROJECT_INDEX.md             # 全项目模块与符号精确索引（按需求秒定位）
 ├── LICENSE                      # MIT License
 ├── .gitignore

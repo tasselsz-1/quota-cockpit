@@ -242,7 +242,8 @@ FILE_DESCRIPTIONS: dict[str, str] = {
     "tests/test_sidecar_routes.mjs": "Node tests for sidecar route wiring, settings, and report caching.",
     "tests/test_web_assets.mjs": "Node tests for web asset collection, cache headers, and settings normalization.",
     "plugin.json": "Antigravity plugin manifest describing name, version, and suggested prompts.",
-    "README.md": "Plugin overview, architecture summary, and installation/usage guide.",
+    "README.md": "Bilingual quick overview and full Chinese plugin documentation.",
+    "README_EN.md": "Full English plugin documentation covering features, installation, and architecture.",
     "assets/logo.svg": "Plugin vector icon displayed in Antigravity UI.",
     "scripts/generate_index.py": "Automated `PROJECT_INDEX.md` generator and `--check` drift verifier.",
 }

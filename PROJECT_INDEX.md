@@ -147,25 +147,26 @@
 | `tests/test_sidecar_routes.mjs` | 268 | Node tests for sidecar route wiring, settings, and report caching. |
 | `tests/test_web_assets.mjs` | 709 | Node tests for web asset collection, cache headers, and settings normalization. |
 
-### Tooling & Metadata — 6 files, 812 lines
+### Tooling & Metadata — 7 files, 993 lines
 
 | File | Lines | Description |
 | --- | --- | --- |
 | `.gitignore` | 19 | Repository file. |
 | `LICENSE` | 21 | Repository file. |
-| `README.md` | 131 | Plugin overview, architecture summary, and installation/usage guide. |
+| `README.md` | 159 | Bilingual quick overview and full Chinese plugin documentation. |
+| `README_EN.md` | 152 | Full English plugin documentation covering features, installation, and architecture. |
 | `assets/logo.svg` | 17 | Plugin vector icon displayed in Antigravity UI. |
 | `plugin.json` | 21 | Antigravity plugin manifest describing name, version, and suggested prompts. |
-| `scripts/generate_index.py` | 603 | Automated `PROJECT_INDEX.md` generator and `--check` drift verifier. |
+| `scripts/generate_index.py` | 604 | Automated `PROJECT_INDEX.md` generator and `--check` drift verifier. |
 
-**Total Tracked Source & Doc Files**: 57 files, 17455 lines (excluding `PROJECT_INDEX.md`).
+**Total Tracked Source & Doc Files**: 58 files, 17636 lines (excluding `PROJECT_INDEX.md`).
 
 ## 5. 符号级精确行号索引（自动提取）
 
 ### Python Modules (`sidecars/cockpit/**/*.py` & `scripts/*.py`)
 
-- **`scripts/generate_index.py`** (603L)
-  - Symbols: `def count_lines` (L251-L253), `def iter_repo_files` (L256-L268), `def extract_http_routes` (L271-L282), `def collect_static_web_routes` (L285-L296), `def classify_group` (L299-L311), `def is_pure_py_facade` (L314-L324), `def extract_python_symbols` (L327-L352), `def extract_js_symbols` (L355-L397), `def render_table` (L400-L408), `def generate_markdown` (L411-L563), `def main` (L566-L599)
+- **`scripts/generate_index.py`** (604L)
+  - Symbols: `def count_lines` (L252-L254), `def iter_repo_files` (L257-L269), `def extract_http_routes` (L272-L283), `def collect_static_web_routes` (L286-L297), `def classify_group` (L300-L312), `def is_pure_py_facade` (L315-L325), `def extract_python_symbols` (L328-L353), `def extract_js_symbols` (L356-L398), `def render_table` (L401-L409), `def generate_markdown` (L412-L564), `def main` (L567-L600)
   - Constants: `REPO_ROOT` (L21), `INDEX_PATH` (L22), `EXCLUDED_DIRS` (L23), `EXCLUDED_FILES` (L24), `ROUTING_ROWS` (L26), `DATA_FILES` (L174), `READONLY_SOURCES` (L184), `FILE_DESCRIPTIONS` (L193)
 - **`sidecars/cockpit/context_parser/__init__.py`** (153L): Subpackage facade / re-exports.
 - **`sidecars/cockpit/context_parser/collector.py`** (580L)
